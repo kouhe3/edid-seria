@@ -38,8 +38,8 @@ pub use extensions::{
     DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures, DisplayIdOrdering,
     DisplayIdProductIdentification, DisplayIdStereo3d, DisplayIdTiledDisplayTopology,
     DisplayIdType2Timing, DisplayIdType3Timing, DisplayIdType5Timing, DisplayIdType6SizeInfo,
-    DisplayIdType6Timing, DisplayIdVideoTimingRangeLimits, ExtensionError, ExtensionKind,
-    ExtensionWriteError,
+    DisplayIdType6Timing, DisplayIdTypeXTiming, DisplayIdVideoTimingRangeLimits, ExtensionError,
+    ExtensionKind, ExtensionWriteError,
 };
 pub use metadata::{
     AdditionalColorPoint, BaseMetadata, ChromaticityCoordinates, ChromaticityPoint,
@@ -53,4 +53,7 @@ pub use serialize::{
     serialize_resolutions, serialize_resolutions_checked, serialize_resolutions_extended,
     serialize_timings, serialize_timings_extended,
 };
-pub use timing::{DetailedTiming, TimingFormula, all_presets, compute_cvt, dtd_fits, validate_dtd};
+pub use timing::{
+    CvtRb3Options, DetailedTiming, TimingFormula, all_presets, compute_cvt, compute_cvt_rb3,
+    dtd_fits, validate_dtd,
+};
