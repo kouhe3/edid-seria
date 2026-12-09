@@ -308,6 +308,36 @@ impl DisplayIdType3Timing {
     }
 }
 
+/// One DisplayID Type V short timing entry (tag `0x11`, 7 bytes).
+///
+/// Type V supersedes Type III with absolute active dimensions, a full-byte
+/// refresh field, and CVT reduced-blanking formulas only. The layout follows
+/// the Linux `edid-decode` Type V reader (7-byte descriptor with byte 1
+/// unused); the Wikipedia descriptor table lists the same fields one byte
+/// early while its block header also states N x 7, so byte 1 and option bits
+/// 3:2 are treated as reserved and preserved verbatim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdType5Timing {
+    /// Active horizontal pixels (16-bit stored value plus 1).
+    pub h_active: u32,
+    /// Active vertical lines (16-bit stored value plus 1).
+    pub v_active: u32,
+    /// Vertical refresh rate in Hz (1..=256; wire stores rate - 1).
+    pub v_refresh_hz: u16,
+    /// Timing formula bits (byte 0 bits 1:0): 0 = CVT-RB2, 1 = CVT-RB.
+    pub formula: u8,
+    /// Whether the NTSC refresh rate x (1000/1001) variant is supported.
+    pub ntsc_refresh: bool,
+    /// Stereoscopic 3D mode (byte 0 bits 6:5).
+    pub stereo_3d: DisplayIdStereo3d,
+    /// Preferred timing (byte 0 bit 7).
+    pub preferred: bool,
+    /// Reserved option bits (byte 0 bits 3:2), preserved verbatim.
+    pub reserved_bits: u8,
+    /// Reserved descriptor byte 1, preserved verbatim.
+    pub reserved_byte: u8,
+}
+
 /// Width/height ratio parts for a DisplayID aspect ratio code, if defined.
 fn display_id_aspect_parts(aspect_ratio: DisplayIdAspectRatio) -> Option<(u32, u32)> {
     Some(match aspect_ratio {
@@ -754,6 +784,11 @@ pub enum DisplayIdDataBlockView {
     Type3Timing {
         /// Timing entries in source order.
         timings: Vec<DisplayIdType3Timing>,
+    },
+    /// DisplayID Type V short timings (Tag 0x11).
+    Type5Timing {
+        /// Timing entries in source order.
+        timings: Vec<DisplayIdType5Timing>,
     },
     /// DisplayID Type VI detailed timings (Tag 0x13).
     Type6Timing {
@@ -1245,6 +1280,9 @@ impl DisplayIdDataBlock {
             0x05 => Ok(DisplayIdDataBlockView::Type3Timing {
                 timings: decode_type3_timings(self)?,
             }),
+            0x11 => Ok(DisplayIdDataBlockView::Type5Timing {
+                timings: decode_type5_timings(self)?,
+            }),
             0x13 => Ok(DisplayIdDataBlockView::Type6Timing {
                 timings: decode_type6_timings(self)?,
             }),
@@ -1289,6 +1327,7 @@ impl DisplayIdDataBlockView {
             Self::FormulaTiming { .. } => 0x24,
             Self::Type2Timing { .. } => 0x04,
             Self::Type3Timing { .. } => 0x05,
+            Self::Type5Timing { .. } => 0x11,
             Self::Type6Timing { .. } => 0x13,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
@@ -1762,6 +1801,31 @@ impl DisplayIdDataBlockView {
                     payload,
                 })
             }
+            Self::Type5Timing { timings } if tag == 0x11 => {
+                if timings.is_empty() {
+                    return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
+                        tag,
+                        length: 0,
+                        minimum: 7,
+                    });
+                }
+                let length = timings.len().checked_mul(7).ok_or(
+                    ExtensionWriteError::DisplayIdPayloadTooLong {
+                        length: usize::MAX,
+                        maximum: MAX_DISPLAY_ID_PAYLOAD,
+                    },
+                )?;
+                check_display_id_payload_length(length)?;
+                let mut payload = Vec::with_capacity(length);
+                for (index, timing) in timings.iter().enumerate() {
+                    payload.extend_from_slice(&encode_type5_timing(timing, index, tag)?);
+                }
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
             Self::Type6Timing { timings } if tag == 0x13 => {
                 if timings.is_empty() {
                     return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
@@ -1981,6 +2045,58 @@ fn encode_type3_timing(
     ])
 }
 
+fn encode_type5_timing(
+    timing: &DisplayIdType5Timing,
+    index: usize,
+    tag: u8,
+) -> Result<[u8; 7], ExtensionWriteError> {
+    let encode_field = |field: &'static str, value: u32, maximum: u32| {
+        if !(1..=maximum).contains(&value) {
+            return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                tag,
+                index,
+                field,
+                value,
+                maximum,
+            });
+        }
+        Ok(value - 1)
+    };
+    let h_active = encode_field("h_active", timing.h_active, 65_536)?;
+    let v_active = encode_field("v_active", timing.v_active, 65_536)?;
+    let refresh = encode_field("v_refresh_hz", u32::from(timing.v_refresh_hz), 256)?;
+    if timing.formula > 3 {
+        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            tag,
+            index,
+            field: "formula",
+            value: u32::from(timing.formula),
+            maximum: 3,
+        });
+    }
+    if timing.reserved_bits > 3 {
+        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            tag,
+            index,
+            field: "reserved_bits",
+            value: u32::from(timing.reserved_bits),
+            maximum: 3,
+        });
+    }
+    let options = (u8::from(timing.preferred) << 7)
+        | (timing.stereo_3d.bits() << 5)
+        | (u8::from(timing.ntsc_refresh) << 4)
+        | (timing.reserved_bits << 2)
+        | timing.formula;
+    let mut bytes = [0u8; 7];
+    bytes[0] = options;
+    bytes[1] = timing.reserved_byte;
+    bytes[2..4].copy_from_slice(&(h_active as u16).to_le_bytes());
+    bytes[4..6].copy_from_slice(&(v_active as u16).to_le_bytes());
+    bytes[6] = refresh as u8;
+    Ok(bytes)
+}
+
 fn encode_type6_timing(
     timing: &DisplayIdType6Timing,
     index: usize,
@@ -2151,6 +2267,35 @@ fn decode_type3_timings(
             refresh_hz: u16::from(bytes[2] & 0x7F) + 1,
             interlaced: bytes[2] & 0x80 != 0,
             preferred: bytes[0] & 0x80 != 0,
+        });
+    }
+    Ok(timings)
+}
+
+fn decode_type5_timings(
+    block: &DisplayIdDataBlock,
+) -> Result<Vec<DisplayIdType5Timing>, ExtensionError> {
+    if block.payload.is_empty() || !block.payload.len().is_multiple_of(7) {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: block.payload.len(),
+            minimum: 7,
+            multiple: 7,
+        });
+    }
+    let mut timings = Vec::with_capacity(block.payload.len() / 7);
+    for bytes in block.payload.as_chunks::<7>().0 {
+        let options = bytes[0];
+        timings.push(DisplayIdType5Timing {
+            h_active: u32::from(u16::from_le_bytes([bytes[2], bytes[3]])) + 1,
+            v_active: u32::from(u16::from_le_bytes([bytes[4], bytes[5]])) + 1,
+            v_refresh_hz: u16::from(bytes[6]) + 1,
+            formula: options & 0x03,
+            ntsc_refresh: options & 0x10 != 0,
+            stereo_3d: DisplayIdStereo3d::from_bits((options >> 5) & 0x03),
+            preferred: options & 0x80 != 0,
+            reserved_bits: (options >> 2) & 0x03,
+            reserved_byte: bytes[1],
         });
     }
     Ok(timings)
@@ -3190,6 +3335,21 @@ impl EdidBlock {
         let mut timings = Vec::new();
         for block in blocks {
             if let DisplayIdDataBlockView::Type3Timing {
+                timings: block_timings,
+            } = block.view()?
+            {
+                timings.extend(block_timings);
+            }
+        }
+        Ok(timings)
+    }
+
+    /// Read all Type V short timings from DisplayID extension blocks.
+    pub fn display_id_type5_timings(&self) -> Result<Vec<DisplayIdType5Timing>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut timings = Vec::new();
+        for block in blocks {
+            if let DisplayIdDataBlockView::Type5Timing {
                 timings: block_timings,
             } = block.view()?
             {

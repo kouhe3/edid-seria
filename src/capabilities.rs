@@ -8,7 +8,8 @@
 use crate::edid::Edid;
 use crate::extensions::{
     CtaAudioDescriptor, DisplayIdEnumeratedTiming, DisplayIdFormulaTiming,
-    DisplayIdInterfaceFeatures, DisplayIdType2Timing, DisplayIdType3Timing, DisplayIdType6Timing,
+    DisplayIdInterfaceFeatures, DisplayIdType2Timing, DisplayIdType3Timing, DisplayIdType5Timing,
+    DisplayIdType6Timing,
 };
 use crate::timing::DetailedTiming;
 
@@ -49,6 +50,8 @@ pub enum DisplayTiming {
     DisplayIdType2(DisplayIdType2Timing),
     /// A DisplayID Type III short timing.
     DisplayIdType3(DisplayIdType3Timing),
+    /// A DisplayID Type V short timing.
+    DisplayIdType5(DisplayIdType5Timing),
     /// A DisplayID Type VI detailed timing.
     DisplayIdType6(DisplayIdType6Timing),
 }
@@ -293,6 +296,14 @@ fn collect_display_id_extension(
             caps.timings.push(TimingSource {
                 source,
                 timing: DisplayTiming::DisplayIdType3(timing),
+            });
+        }
+    }
+    if let Ok(timings) = block.display_id_type5_timings() {
+        for timing in timings {
+            caps.timings.push(TimingSource {
+                source,
+                timing: DisplayTiming::DisplayIdType5(timing),
             });
         }
     }
