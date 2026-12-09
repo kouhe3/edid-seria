@@ -2,6 +2,20 @@
 
 All notable changes to `edid-seria` are documented here.
 
+## [Unreleased]
+
+### Added
+
+- DisplayID: typed Type II (`0x04`) compressed timings, Type III (`0x05`)
+  short CVT timings (with aspect-derived height and CVT expansion), and
+  Type VI (`0x13`) detailed timings including the optional 17-byte
+  aspect/size segment. Layouts follow edid-decode cross-checked against
+  independent implementations; previously these tags fell through to the
+  raw `Unknown` view.
+- `DisplayCapabilities` aggregation and `EdidBlock` accessors
+  (`display_id_type2_timings`, `display_id_type3_timings`,
+  `display_id_type6_timings`) for the new timing types.
+
 ## [0.3.0] - 2026-09-08
 
 ### Added

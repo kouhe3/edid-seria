@@ -31,7 +31,9 @@ CRU-style display override tools.
    flags/header and DTD collections can be edited with checked mutation APIs.
    `DisplayIdDataBlockView::to_data_block` and
    `to_data_block_with_tag` encode Product Identification, Display Parameters,
-   Type I/Type VII detailed timings, embedded CTA, and unknown raw blocks;
+   Type I/Type VII detailed timings, Type II compressed timings, Type III
+   short (CVT) timings, Type VI detailed timings, embedded CTA, and unknown
+   raw blocks;
    `DisplayIdDataBlock::encode` remains the raw block writer.
  - **High-level display inspection** — convenient `Edid` helpers (`monitor_name()`, `serial_number()`, `preferred_timing()`, `all_detailed_timings()`) that aggregate Base and CTA extension descriptors.
  - **Modeline and Hex interoperability** — X11/xrandr Modeline string formatting and
