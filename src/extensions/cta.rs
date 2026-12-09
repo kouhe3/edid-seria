@@ -361,19 +361,19 @@ pub enum CtaVendorSpecificBlock {
         scdc_flags: u8,
         /// Maximum Fixed Rate Link rate code (0..=6), if present (byte 6 bits 7..4).
         max_frl_rate: Option<u8>,
-        /// Deep Color 4:2:0 support flags (byte 7).
+        /// Deep Color 4:2:0 and UHD VIC support flags (byte 6 low nibble).
         deep_color_420_flags: u8,
-        /// VRR, ALLM, FVA, and gaming capability flags (byte 8), if present.
+        /// VRR, ALLM, FVA, and gaming capability flags (byte 7), if present.
         vrr_flags: Option<u8>,
-        /// Minimum supported VRR refresh rate in Hz (byte 9 bits 0..5), if present.
+        /// Minimum supported VRR refresh rate in Hz (byte 8 bits 0..5), if present.
         vrr_min_hz: Option<u8>,
-        /// Maximum supported VRR refresh rate in Hz (byte 9 bits 6..7 + byte 10), if present.
+        /// Maximum supported VRR refresh rate in Hz (byte 8 bits 6..7 + byte 9), if present.
         vrr_max_hz: Option<u16>,
-        /// DSC 1.2 capability flags (byte 11), if present.
+        /// DSC 1.2 capability flags (byte 10), if present.
         dsc_flags: Option<u8>,
-        /// DSC max slices and max FRL rate (byte 12), if present.
+        /// DSC max slices and max FRL rate (byte 11), if present.
         dsc_max_slices: Option<u8>,
-        /// DSC total chunk kbytes (byte 13), if present.
+        /// DSC total chunk kbytes (byte 12), if present.
         dsc_total_chunk_kbytes: Option<u8>,
         /// Original payload including the 3-byte OUI.
         raw: Vec<u8>,
@@ -385,7 +385,7 @@ pub enum CtaVendorSpecificBlock {
         /// Minimum supported refresh rate in Hz, if specified.
         min_refresh_hz: Option<u8>,
         /// Maximum supported refresh rate in Hz, if specified.
-        max_refresh_hz: Option<u8>,
+        max_refresh_hz: Option<u16>,
         /// FreeSync capability flags (LFC, Native Color Space, etc.).
         flags: u8,
         /// Original payload including the 3-byte OUI.
@@ -953,17 +953,34 @@ impl CtaDataBlockView {
                         field: "max_frl_rate",
                     });
                 }
-                write_vendor_byte(&mut payload, raw, 7, *deep_color_420_flags, 0)?;
-                if let Some(flags) = *vrr_flags {
-                    if raw.len() <= 8 {
+                if *deep_color_420_flags > 0x0F {
+                    return Err(ExtensionWriteError::InvalidCtaField {
+                        field: "deep_color_420_flags",
+                        value: *deep_color_420_flags,
+                        maximum: 0x0F,
+                    });
+                }
+                if raw.len() <= 6 {
+                    if *deep_color_420_flags != 0 {
                         return Err(ExtensionWriteError::CtaPayloadTooShort {
                             tag: 3,
                             length: raw.len(),
-                            minimum: 9,
+                            minimum: 7,
                         });
                     }
-                    payload[8] = flags;
-                } else if raw.len() > 8 && raw[8] != 0 {
+                } else {
+                    payload[6] = (payload[6] & 0xF0) | (*deep_color_420_flags & 0x0F);
+                }
+                if let Some(flags) = *vrr_flags {
+                    if raw.len() <= 7 {
+                        return Err(ExtensionWriteError::CtaPayloadTooShort {
+                            tag: 3,
+                            length: raw.len(),
+                            minimum: 8,
+                        });
+                    }
+                    payload[7] = flags;
+                } else if raw.len() > 7 && raw[7] != 0 {
                     return Err(ExtensionWriteError::InvalidCtaVendorField { field: "vrr_flags" });
                 }
                 if let (Some(min), Some(max)) = (*vrr_min_hz, *vrr_max_hz)
@@ -983,14 +1000,14 @@ impl CtaDataBlockView {
                             maximum: 63,
                         });
                     }
-                    if raw.len() <= 9 {
+                    if raw.len() <= 8 {
                         return Err(ExtensionWriteError::CtaPayloadTooShort {
                             tag: 3,
                             length: raw.len(),
-                            minimum: 10,
+                            minimum: 9,
                         });
                     }
-                    payload[9] = (payload[9] & 0xC0) | (min & 0x3F);
+                    payload[8] = (payload[8] & 0xC0) | (min & 0x3F);
                 }
                 if let Some(max) = *vrr_max_hz {
                     if max > 1023 {
@@ -998,6 +1015,18 @@ impl CtaDataBlockView {
                             field: "vrr_max_hz",
                         });
                     }
+                    if raw.len() <= 9 {
+                        return Err(ExtensionWriteError::CtaPayloadTooShort {
+                            tag: 3,
+                            length: raw.len(),
+                            minimum: 10,
+                        });
+                    }
+                    let upper = ((max >> 8) & 0x03) as u8;
+                    payload[8] = (payload[8] & 0x3F) | (upper << 6);
+                    payload[9] = (max & 0xFF) as u8;
+                }
+                if let Some(flags) = *dsc_flags {
                     if raw.len() <= 10 {
                         return Err(ExtensionWriteError::CtaPayloadTooShort {
                             tag: 3,
@@ -1005,11 +1034,9 @@ impl CtaDataBlockView {
                             minimum: 11,
                         });
                     }
-                    let upper = ((max >> 8) & 0x03) as u8;
-                    payload[9] = (payload[9] & 0x3F) | (upper << 6);
-                    payload[10] = (max & 0xFF) as u8;
+                    payload[10] = flags;
                 }
-                if let Some(flags) = *dsc_flags {
+                if let Some(slices) = *dsc_max_slices {
                     if raw.len() <= 11 {
                         return Err(ExtensionWriteError::CtaPayloadTooShort {
                             tag: 3,
@@ -1017,9 +1044,9 @@ impl CtaDataBlockView {
                             minimum: 12,
                         });
                     }
-                    payload[11] = flags;
+                    payload[11] = slices;
                 }
-                if let Some(slices) = *dsc_max_slices {
+                if let Some(chunks) = *dsc_total_chunk_kbytes {
                     if raw.len() <= 12 {
                         return Err(ExtensionWriteError::CtaPayloadTooShort {
                             tag: 3,
@@ -1027,17 +1054,7 @@ impl CtaDataBlockView {
                             minimum: 13,
                         });
                     }
-                    payload[12] = slices;
-                }
-                if let Some(chunks) = *dsc_total_chunk_kbytes {
-                    if raw.len() <= 13 {
-                        return Err(ExtensionWriteError::CtaPayloadTooShort {
-                            tag: 3,
-                            length: raw.len(),
-                            minimum: 14,
-                        });
-                    }
-                    payload[13] = chunks;
+                    payload[12] = chunks;
                 }
                 Ok(CtaDataBlock { tag: 3, payload })
             }
@@ -1050,21 +1067,42 @@ impl CtaDataBlockView {
             }) => {
                 let mut payload = vendor_payload_template(raw, [0x1A, 0x00, 0x00])?;
                 write_vendor_byte(&mut payload, raw, 3, *version, 1)?;
-                write_vendor_optional_byte(
-                    &mut payload,
-                    raw,
-                    4,
-                    *min_refresh_hz,
-                    "min_refresh_hz",
-                )?;
+                write_vendor_byte(&mut payload, raw, 4, *flags, 0)?;
                 write_vendor_optional_byte(
                     &mut payload,
                     raw,
                     5,
-                    *max_refresh_hz,
-                    "max_refresh_hz",
+                    *min_refresh_hz,
+                    "min_refresh_hz",
                 )?;
-                write_vendor_byte(&mut payload, raw, 6, *flags, 0)?;
+                match *max_refresh_hz {
+                    Some(max) if *version > 2 && raw.len() > 14 => {
+                        if max > 1023 {
+                            return Err(ExtensionWriteError::InvalidCtaVendorField {
+                                field: "max_refresh_hz",
+                            });
+                        }
+                        payload[13] = (max & 0xFF) as u8;
+                        payload[14] = (payload[14] & 0xFC) | ((max >> 8) & 0x03) as u8;
+                    }
+                    Some(max) => {
+                        if max > u16::from(u8::MAX) {
+                            return Err(ExtensionWriteError::InvalidCtaVendorField {
+                                field: "max_refresh_hz",
+                            });
+                        }
+                        write_vendor_optional_byte(
+                            &mut payload,
+                            raw,
+                            6,
+                            Some(max as u8),
+                            "max_refresh_hz",
+                        )?;
+                    }
+                    None => {
+                        write_vendor_optional_byte(&mut payload, raw, 6, None, "max_refresh_hz")?;
+                    }
+                }
                 Ok(CtaDataBlock { tag: 3, payload })
             }
             Self::VendorSpecific(CtaVendorSpecificBlock::DolbyVision { version, raw }) => {
@@ -1516,29 +1554,28 @@ impl CtaDataBlock {
             }
             // HDMI Forum OUI: 0xC45DD8 (Little-Endian: 0xD8, 0x5D, 0xC4)
             [0xD8, 0x5D, 0xC4] => {
-                let version = self.payload.get(3).copied().unwrap_or(1);
-                let max_tmds_character_rate_mhz = self
-                    .payload
-                    .get(4)
+                let data = &self.payload[3..];
+                let version = data.first().copied().unwrap_or(1);
+                let max_tmds_character_rate_mhz = data
+                    .get(1)
                     .copied()
                     .filter(|&b| b != 0)
                     .map(|b| b as u16 * 5);
-                let scdc_flags = self.payload.get(5).copied().unwrap_or(0);
-                let max_frl_rate = self.payload.get(6).map(|&b| b >> 4);
-                let deep_color_420_flags = self.payload.get(7).copied().unwrap_or(0);
-                let vrr_flags = self.payload.get(8).copied();
-                let vrr_min_hz = self.payload.get(9).map(|&b| b & 0x3F).filter(|&b| b != 0);
-                let vrr_max_hz = if self.payload.len() >= 11 {
-                    let b9 = self.payload[9];
-                    let b10 = self.payload[10];
-                    let max = (u16::from(b9 & 0xC0) << 2) | u16::from(b10);
+                let scdc_flags = data.get(2).copied().unwrap_or(0);
+                let max_frl_rate = data.get(3).map(|&b| b >> 4);
+                let deep_color_420_flags = data.get(3).map(|&b| b & 0x0F).unwrap_or(0);
+                let vrr_flags = data.get(4).copied();
+                let vrr_min_hz = data.get(5).map(|&b| b & 0x3F).filter(|&b| b != 0);
+                let vrr_max_hz = if data.len() >= 7 {
+                    let b5 = data[5];
+                    let max = (u16::from(b5 & 0xC0) << 2) | u16::from(data[6]);
                     if max != 0 { Some(max) } else { None }
                 } else {
                     None
                 };
-                let dsc_flags = self.payload.get(11).copied();
-                let dsc_max_slices = self.payload.get(12).copied();
-                let dsc_total_chunk_kbytes = self.payload.get(13).copied();
+                let dsc_flags = data.get(7).copied();
+                let dsc_max_slices = data.get(8).copied();
+                let dsc_total_chunk_kbytes = data.get(9).copied();
                 Ok(CtaDataBlockView::VendorSpecific(
                     CtaVendorSpecificBlock::HdmiForum {
                         version,
@@ -1558,10 +1595,15 @@ impl CtaDataBlock {
             }
             // AMD FreeSync OUI: 0x00001A (Little-Endian: 0x1A, 0x00, 0x00)
             [0x1A, 0x00, 0x00] => {
-                let version = self.payload.get(3).copied().unwrap_or(1);
-                let min_refresh_hz = self.payload.get(4).copied();
-                let max_refresh_hz = self.payload.get(5).copied();
-                let flags = self.payload.get(6).copied().unwrap_or(0);
+                let data = &self.payload[3..];
+                let version = data.first().copied().unwrap_or(1);
+                let flags = data.get(1).copied().unwrap_or(0);
+                let min_refresh_hz = data.get(2).copied();
+                let max_refresh_hz = if version > 2 && data.len() > 11 {
+                    Some((u16::from(data[11] & 0x03) << 8) | u16::from(data[10]))
+                } else {
+                    data.get(3).copied().map(u16::from)
+                };
                 Ok(CtaDataBlockView::VendorSpecific(
                     CtaVendorSpecificBlock::AmdFreeSync {
                         version,

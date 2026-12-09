@@ -300,7 +300,7 @@ fn typed_cta_views_preserve_unknown_and_decode_common_blocks() {
 
     let freesync = CtaDataBlock {
         tag: 3,
-        payload: vec![0x1A, 0x00, 0x00, 0x01, 48, 144, 0x01],
+        payload: vec![0x1A, 0x00, 0x00, 0x01, 0x01, 48, 144],
     };
     assert!(matches!(
         freesync.view().unwrap(),

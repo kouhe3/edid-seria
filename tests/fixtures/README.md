@@ -1,0 +1,39 @@
+# Real-hardware EDID fixtures
+
+Raw EDID byte sequences captured from real displays, used by
+`tests/real_hardware_corpus.rs` to lock parser and capability behaviour to
+hardware rather than hand-built samples.
+
+## Provenance
+
+| File | Display | Source |
+|---|---|---|
+| `local-boe-boe0a2d.bin` | Internal laptop panel, BOE product code `0x0A2D`, EDID 1.3 + DisplayID 1.2 with one Type I detailed timing (2560x1440) | Collected from this workstation's Windows registry (`HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY`, 2026-12-09). Serial field is zero and no product-name descriptor is present. |
+| `linuxhw-mi-xmi27b4-47e309ecf78b.bin` | Mi Monitor, manufacturer `XMI`, model 10164 | [`Digital/Mi/XMI27B4/47E309ECF78B`](https://github.com/linuxhw/EDID/blob/master/Digital/Mi/XMI27B4/47E309ECF78B). Base EDID 1.3 with two CTA-861 extensions; HDMI Forum EEODB declares the real count `2` while the base count remains the legacy `1`. Carries DisplayID Type VII/X timing blocks inside CTA (extended tags `0x22`/`0x2A`) and HF/AMD VRR ranges of 48-160 Hz. The published dump repeats the 384-byte EDID twice; only one complete sequence is stored here. |
+| `linuxhw-boe-boe0c67-bb0bd7a62b1e.bin` | BOE `BOE0C67` panel | [`Digital/BOE/BOE0C67/BB0BD7A62B1E`](https://github.com/linuxhw/EDID/blob/master/Digital/BOE/BOE0C67/BB0BD7A62B1E). Base EDID + DisplayID 2.0 extension with a Dynamic Video Timing Range block (`0x25`, 40-60 Hz) and an embedded CTA data block (`0x81`). |
+| `linuxhw-rht1234-231597bdcc8a.bin` | `RHT1234` | [`Digital/Others/RHT1234/231597BDCC8A`](https://github.com/linuxhw/EDID/blob/master/Digital/Others/RHT1234/231597BDCC8A). Base EDID + CTA-861 + DisplayID 1.3 Type I detailed timing (3840x2160). |
+| `linuxhw-lgd07ab-850201125827.bin` | LG Display `LGD07AB` panel | [`Digital/LG Display/LGD07AB/850201125827`](https://github.com/linuxhw/EDID/blob/master/Digital/LG%20Display/LGD07AB/850201125827). Base EDID + DisplayID 2.0 with Product Identification (`0x20`) and two Type VII detailed timings (`0x22`, 2880x1920). |
+| `linuxhw-vsp0ace-bbd85289d441.bin` | `VSP0ACE` | [`Digital/VSP/VSP0ACE/BBD85289D441`](https://github.com/linuxhw/EDID/blob/master/Digital/VSP/VSP0ACE/BBD85289D441). Base EDID + CTA-861 + DisplayID 1.2 with Type I and an unmodeled VESA DMT timing list (`0x07`); VRR 48-165 Hz. |
+| `linuxhw-same035-ba65699a0a35.bin` | Samsung `SAME035` | [`Digital/Samsung/SAME035/BA65699A0A35`](https://github.com/linuxhw/EDID/blob/master/Digital/Samsung/SAME035/BA65699A0A35). Base EDID + CTA-861 + DisplayID 2.0 Type X timing block (`0x2A`), which is preserved raw because CVT-RB3 computation is not implemented yet; VRR 48-240 Hz. |
+
+The linuxhw samples come from the [linuxhw/EDID](https://github.com/linuxhw/EDID)
+repository, which publishes decoded EDIDs collected by `hw-probe`. That
+repository is licensed CC BY 4.0; the samples are reproduced here with
+attribution. EDID payloads are factual device metadata and contain no
+owner-identifying fields.
+
+## Extraction
+
+The linuxhw text dumps are converted back to bytes with the procedure from
+that repository's README:
+
+```bash
+grep -E '^([a-f0-9]{32}|[a-f0-9 ]{47})$' EDID.txt | tr -d '[:space:]' | xxd -r -p > EDID.bin
+```
+
+Some dumps contain the same EDID sequence twice; truncate to the first
+`128 * (extension_blocks + 1)` bytes (honouring the HDMI Forum EEODB count when
+present) before adding a fixture.
+
+Only add samples with a documented source. Do not synthesise or edit hardware
+bytes.

@@ -3427,6 +3427,29 @@ impl EdidBlock {
         parse_cta_data_blocks(&self.raw[4..end], 4, dtd_offset == 0)
     }
 
+    /// Read the extension block count declared by an HDMI Forum EDID
+    /// Extension Override Data Block (CTA-861 extended tag `0x78`).
+    ///
+    /// Returns `None` when this is not a CTA-861 extension or the data block
+    /// is absent. The value overrides the base block's extension-count byte
+    /// for HDMI 2.1 displays that use the legacy count `1` plus an override.
+    #[must_use]
+    pub fn cta_hdmi_forum_extension_count(&self) -> Option<u8> {
+        cta_eeodb_block_count(&self.raw)
+    }
+
+    /// Overwrite the HDMI Forum EDID Extension Override Data Block count.
+    ///
+    /// Returns `false` when this block carries no override data block.
+    pub(crate) fn set_cta_hdmi_forum_extension_count(&mut self, count: u8) -> bool {
+        let Some(offset) = cta_eeodb_offset(&self.raw) else {
+            return false;
+        };
+        self.raw[offset + 2] = count;
+        self.update_checksum();
+        true
+    }
+
     /// Query resolved YCbCr 4:2:0 capabilities for this CTA-861 block.
     pub fn cta_y420_support(&self) -> Result<CtaY420Support, ExtensionError> {
         let blocks = self.cta_data_blocks()?;
@@ -3589,6 +3612,12 @@ fn parse_display_id_data_blocks(
         let tag = data[offset];
         let revision = data[offset + 1];
         let length = data[offset + 2] as usize;
+        // DisplayID pads the unused tail with zeros. A zero-length Product
+        // Identification header cannot describe a real block, so treat it as
+        // the end of the data-block collection.
+        if tag == 0 && length == 0 {
+            break;
+        }
         let payload_start = offset + 3;
         let available = data.len() - payload_start;
         if length > available {
@@ -3607,6 +3636,38 @@ fn parse_display_id_data_blocks(
         offset = payload_start + length;
     }
     Ok(blocks)
+}
+
+fn cta_eeodb_offset(block: &[u8]) -> Option<usize> {
+    if block.len() < 128 || block[0] != 0x02 {
+        return None;
+    }
+    let dtd_offset = block[2] as usize;
+    let end = if dtd_offset == 0 { 127 } else { dtd_offset };
+    if !(4..=127).contains(&end) {
+        return None;
+    }
+    let mut offset = 4;
+    while offset < end {
+        let header = block[offset];
+        let tag = header >> 5;
+        let length = (header & 0x1F) as usize;
+        if length == 0 {
+            break;
+        }
+        if offset + 1 + length > end {
+            return None;
+        }
+        if tag == 7 && length >= 2 && block[offset + 1] == 0x78 {
+            return Some(offset);
+        }
+        offset += 1 + length;
+    }
+    None
+}
+
+pub(crate) fn cta_eeodb_block_count(block: &[u8]) -> Option<u8> {
+    cta_eeodb_offset(block).map(|offset| block[offset + 2])
 }
 
 fn parse_cta_data_blocks(
@@ -4240,6 +4301,36 @@ mod tests {
         assert_eq!(encoded.tag, 0x06);
         assert_eq!(encoded.revision, 0x40);
         assert_eq!(encoded.payload, vec![16]);
+    }
+
+    #[test]
+    fn display_id_zero_padded_tail_is_treated_as_padding() {
+        let mut block = EdidBlock::new_default();
+        block.raw[0] = 0x70;
+        block.raw[1] = 0x12;
+        block.raw[2] = 32;
+        block.raw[5..25].copy_from_slice(&[
+            0x03, 0x01, 0x14, 0x19, 0x13, 0x01, 0x84, 0xFF, 0x09, 0xAF, 0x00, 0x2F, 0x00, 0x1F,
+            0x00, 0x9F, 0x05, 0x77, 0x00, 0x02,
+        ]);
+        // A zero-length Product Identification header followed by zero filler.
+        block.raw[25] = 0x00;
+        block.raw[26] = 0x05;
+        // DisplayID carries its checksum at the end of the declared payload.
+        let sum: u8 = block.raw[1..37]
+            .iter()
+            .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+        block.raw[37] = 0u8.wrapping_sub(sum);
+
+        let blocks = block
+            .display_id_data_blocks()
+            .expect("zero-padded tail must not fail parsing");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].tag, 0x03);
+        assert!(matches!(
+            blocks[0].view().unwrap(),
+            DisplayIdDataBlockView::DetailedTiming { .. }
+        ));
     }
 
     #[test]
@@ -5070,7 +5161,7 @@ mod tests {
                 assert_eq!(version, 1);
                 assert_eq!(max_tmds_character_rate_mhz, Some(600)); // 0x78 * 5 = 120 * 5 = 600
                 assert_eq!(scdc_flags, 0xDC);
-                assert_eq!(deep_color_420_flags, 0x01);
+                assert_eq!(deep_color_420_flags, 0x00);
                 assert_eq!(raw, hf_payload);
             }
             other => panic!("expected HdmiForum, got {other:?}"),
@@ -5131,8 +5222,8 @@ mod tests {
         assert_eq!(*max_tmds_character_rate_mhz, Some(600));
         assert_eq!(*scdc_flags, 0xDC);
         assert_eq!(*max_frl_rate, Some(0));
-        assert_eq!(*deep_color_420_flags, 0x01);
-        assert_eq!(*vrr_flags, None);
+        assert_eq!(*deep_color_420_flags, 0x00);
+        assert_eq!(*vrr_flags, Some(0x01));
         assert_eq!(*vrr_min_hz, None);
         assert_eq!(*vrr_max_hz, None);
         assert_eq!(*dsc_flags, None);
@@ -5149,14 +5240,13 @@ mod tests {
         // Byte 3: version 1
         // Byte 4: TMDS character rate 600 MHz (0x78 = 120)
         // Byte 5: SCDC 0xDC
-        // Byte 6: FRL 6 (48Gbps: 0x60)
-        // Byte 7: DC 4:2:0 0x07 (30, 36, 48 bit)
-        // Byte 8: ALLM + FVA + Cinema VRR (0b0001_0110: ALLM bit 1, FVA bit 2, Cinema VRR bit 4)
-        // Byte 9: VRR min 48 Hz (0x30) + VRR max upper 0 (0x30)
-        // Byte 10: VRR max lower 144 (0x90)
-        // Byte 11: DSC 1.2 flags (0x87)
-        // Byte 12: DSC max slices (0x44: 4 slices, FRL 4)
-        // Byte 13: DSC total chunk kbytes (0x10: 16 KB)
+        // Byte 6: FRL 6 (0x60) + DC 4:2:0 flags 0x07 (30, 36, 48 bit)
+        // Byte 7: ALLM + FVA + Cinema VRR (0b0001_0110: ALLM bit 1, FVA bit 2, Cinema VRR bit 4)
+        // Byte 8: VRR min 48 Hz (0x30) + VRR max upper 0
+        // Byte 9: VRR max lower 144 (0x90)
+        // Byte 10: DSC 1.2 flags (0x87)
+        // Byte 11: DSC max slices (0x44: 4 slices, FRL 4)
+        // Byte 12: DSC total chunk kbytes (0x10: 16 KB)
         let full_payload = vec![
             0xD8,
             0x5D,
@@ -5164,8 +5254,7 @@ mod tests {
             1,
             120,
             0xDC,
-            0x60,
-            0x07,
+            0x67,
             0b0001_0110,
             0x30,
             0x90,
@@ -5216,9 +5305,9 @@ mod tests {
         let modified_encoded = CtaDataBlockView::VendorSpecific(modified)
             .to_data_block()
             .unwrap();
-        assert_eq!(modified_encoded.payload[6], 0x50);
-        assert_eq!(modified_encoded.payload[9], 0x30); // upper 2 bits of 240 is 0
-        assert_eq!(modified_encoded.payload[10], 240); // 0xF0
+        assert_eq!(modified_encoded.payload[6], 0x57);
+        assert_eq!(modified_encoded.payload[8], 0x30); // upper 2 bits of 240 is 0
+        assert_eq!(modified_encoded.payload[9], 240); // 0xF0
 
         // Rejection tests: FRL > 6
         let mut invalid_frl = full_vsdb.clone();
@@ -5397,7 +5486,7 @@ mod tests {
     #[test]
     fn cta_freesync_and_dolby_vision_vsdb_views() {
         // FreeSync OUI: 0x00001A -> [0x1A, 0x00, 0x00]
-        let fs_payload = vec![0x1A, 0x00, 0x00, 0x01, 48, 144, 0x01];
+        let fs_payload = vec![0x1A, 0x00, 0x00, 0x01, 0x01, 48, 144];
         let fs_block = CtaDataBlock {
             tag: 3,
             payload: fs_payload,
@@ -5773,7 +5862,7 @@ mod tests {
         let encoded = CtaDataBlockView::VendorSpecific(forum)
             .to_data_block()
             .unwrap();
-        assert_eq!(&encoded.payload[3..8], &[2, 0x8C, 0xAA, 0x00, 0x02]);
+        assert_eq!(&encoded.payload[3..8], &[2, 0x8C, 0xAA, 0x02, 0x01]);
 
         let mut freesync = match source_blocks[2].view().unwrap() {
             CtaDataBlockView::VendorSpecific(block) => block,
@@ -5795,7 +5884,7 @@ mod tests {
         let encoded = CtaDataBlockView::VendorSpecific(freesync)
             .to_data_block()
             .unwrap();
-        assert_eq!(&encoded.payload[3..7], &[2, 50, 165, 2]);
+        assert_eq!(&encoded.payload[3..7], &[2, 2, 50, 165]);
 
         let mut dolby = match source_blocks[3].view().unwrap() {
             CtaDataBlockView::VendorSpecific(block) => block,

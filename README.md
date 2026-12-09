@@ -21,7 +21,8 @@ CRU-style display override tools.
    provide raw CTA-861 and DisplayID data-block collection layout, payload
    limits, offsets, and checksums.
  - **Strict parsing** — validated complete EDID sequences with base-header,
-   checksum, version, extension-count, and structured error reporting.
+   checksum, version, extension-count (including the HDMI Forum EDID Extension
+   Override Data Block), and structured error reporting.
  - **Metadata and descriptors** — typed base-block identity, chromaticity
    fixed-point coordinates, Established Timings, Standard Timings, and complete
    EDID 1.4 standard monitor descriptors (name, serial, alphanumeric string, color point, additional standard timings, Established Timings III, CVT 3-byte timing codes, Display Color Management, and extended Range Limits with Secondary GTF & CVT support), with unknown descriptor payload preservation.
@@ -92,7 +93,9 @@ Raw CTA and DisplayID data-block APIs preserve unknown/reserved payload bytes
 and source order when those blocks are passed through unchanged. For CTA
 offset-zero collections, an all-zero suffix is interpreted as padding; an
 otherwise empty tag-0 block at that boundary is therefore ambiguous and is
-not treated as a distinct block. The CTA typed writer,
+not treated as a distinct block. DisplayID data-block collections likewise
+treat a zero-length Product Identification header as the start of trailing
+padding. The CTA typed writer,
 `CtaDataBlockView::to_data_block`, encodes the fields represented by its
 view and retains representable vendor/raw tails; it may normalize fields that
 the typed view cannot represent, and it rejects unrepresentable edits. CTA
@@ -159,8 +162,10 @@ cargo package --list
 cargo package
 ```
 
-The corpus/property smoke tests live in `tests/core_regression.rs`; the
-libFuzzer parser target lives in `fuzz/fuzz_targets/parse_edid.rs`.
+The synthetic corpus/property smoke tests live in `tests/core_regression.rs`;
+real-hardware fixtures and their provenance live in `tests/fixtures` and are
+exercised by `tests/real_hardware_corpus.rs`. The libFuzzer parser target lives
+in `fuzz/fuzz_targets/parse_edid.rs`.
 
 ## License
 
