@@ -1336,6 +1336,86 @@ fn display_id_type_v_short_timing_roundtrips() {
 }
 
 #[test]
+fn malformed_displayid_block_does_not_poison_other_typed_accessors() {
+    use edid_seria::{
+        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdStereo3d, DisplayIdType2Timing,
+        DisplayIdType5Timing, EdidBlock, ExtensionError,
+    };
+    let type2_block = DisplayIdDataBlockView::Type2Timing {
+        timings: vec![DisplayIdType2Timing {
+            pixel_clock_khz: 148_500,
+            h_active: 1920,
+            h_blank: 280,
+            h_sync_offset: 88,
+            h_sync_width: 40,
+            v_active: 1080,
+            v_blank: 45,
+            v_sync_offset: 4,
+            v_sync_width: 5,
+            h_sync_positive: true,
+            v_sync_positive: true,
+            interlaced: false,
+            stereo_3d: DisplayIdStereo3d::Mono,
+            preferred: true,
+        }],
+    }
+    .to_data_block_with_tag(0x04)
+    .unwrap();
+    let malformed_type5 = DisplayIdDataBlock {
+        tag: 0x11,
+        revision: 0,
+        payload: vec![0; 8],
+    };
+    let block = EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[type2_block, malformed_type5])
+        .unwrap();
+
+    // A malformed Type V block only breaks its own accessor.
+    assert_eq!(block.display_id_type2_timings().unwrap().len(), 1);
+    assert!(block.display_id_detailed_timings().unwrap().is_empty());
+    assert!(
+        block
+            .display_id_dynamic_video_timing_ranges()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        block.display_id_type5_timings(),
+        Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: 0x11,
+            length: 8,
+            minimum: 7,
+            multiple: 7
+        })
+    ));
+
+    // And the reverse: a malformed Type II block must not break Type V.
+    let type5_block = DisplayIdDataBlockView::Type5Timing {
+        timings: vec![DisplayIdType5Timing {
+            h_active: 1920,
+            v_active: 1080,
+            v_refresh_hz: 60,
+            formula: 0,
+            ntsc_refresh: false,
+            stereo_3d: DisplayIdStereo3d::Mono,
+            preferred: true,
+            reserved_bits: 0,
+            reserved_byte: 0,
+        }],
+    }
+    .to_data_block_with_tag(0x11)
+    .unwrap();
+    let malformed_type2 = DisplayIdDataBlock {
+        tag: 0x04,
+        revision: 0,
+        payload: vec![0; 8],
+    };
+    let block = EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[type5_block, malformed_type2])
+        .unwrap();
+    assert_eq!(block.display_id_type5_timings().unwrap().len(), 1);
+    assert!(block.display_id_type2_timings().is_err());
+}
+
+#[test]
 fn display_id_type_vi_detailed_timing_roundtrips_variable_entries() {
     use edid_seria::{
         DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdStereo3d, DisplayIdType6SizeInfo,

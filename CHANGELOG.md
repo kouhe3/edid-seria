@@ -18,6 +18,13 @@ All notable changes to `edid-seria` are documented here.
   `display_id_type5_timings`, `display_id_type6_timings`) for the new timing
   types.
 
+### Fixed
+
+- Typed DisplayID accessors now skip blocks of unrelated tags before decoding,
+  so a malformed Type II/III/V/VI block only makes its own accessor fail
+  instead of poisoning every `display_id_*` query and the aggregated
+  capabilities of the same extension.
+
 ## [0.3.0] - 2026-09-08
 
 ### Added

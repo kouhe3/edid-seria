@@ -324,7 +324,9 @@ pub struct DisplayIdType5Timing {
     pub v_active: u32,
     /// Vertical refresh rate in Hz (1..=256; wire stores rate - 1).
     pub v_refresh_hz: u16,
-    /// Timing formula bits (byte 0 bits 1:0): 0 = CVT-RB2, 1 = CVT-RB.
+    /// Timing formula bits (byte 0 bits 1:0): 0 = CVT-RB2, 1 = CVT-RB;
+    /// values 2..=3 are reserved and preserved. Unlike
+    /// [`DisplayIdFormulaTiming::formula`], value 2 does not mean CVT-R2.
     pub formula: u8,
     /// Whether the NTSC refresh rate x (1000/1001) variant is supported.
     pub ntsc_refresh: bool,
@@ -332,9 +334,11 @@ pub struct DisplayIdType5Timing {
     pub stereo_3d: DisplayIdStereo3d,
     /// Preferred timing (byte 0 bit 7).
     pub preferred: bool,
-    /// Reserved option bits (byte 0 bits 3:2), preserved verbatim.
+    /// Reserved option bits (byte 0 bits 3:2), 0..=3; use 0 for new timings.
+    /// Preserved verbatim so parsed payloads re-encode byte-exactly.
     pub reserved_bits: u8,
-    /// Reserved descriptor byte 1, preserved verbatim.
+    /// Reserved descriptor byte 1; use 0 for new timings. Preserved verbatim
+    /// so parsed payloads re-encode byte-exactly.
     pub reserved_byte: u8,
 }
 
@@ -3199,6 +3203,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut ranges = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x25) {
+                continue;
+            }
             if let DisplayIdDataBlockView::DynamicVideoTimingRange { range } = block.view()? {
                 ranges.push(range);
             }
@@ -3213,6 +3220,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut ranges = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x09) {
+                continue;
+            }
             if let DisplayIdDataBlockView::VideoTimingRange1x { range } = block.view()? {
                 ranges.push(range);
             }
@@ -3227,6 +3237,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut features = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x0F | 0x26) {
+                continue;
+            }
             if let DisplayIdDataBlockView::InterfaceFeatures { features: f } = block.view()? {
                 features.push(f);
             }
@@ -3241,6 +3254,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut products = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x00 | 0x20) {
+                continue;
+            }
             if let DisplayIdDataBlockView::ProductIdentification { product } = block.view()? {
                 products.push(product);
             }
@@ -3255,6 +3271,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut topologies = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x12 | 0x28) {
+                continue;
+            }
             if let DisplayIdDataBlockView::TiledDisplayTopology { topology } = block.view()? {
                 topologies.push(topology);
             }
@@ -3269,6 +3288,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut timings = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x24) {
+                continue;
+            }
             if let DisplayIdDataBlockView::FormulaTiming { timings: t } = block.view()? {
                 timings.extend(t);
             }
@@ -3276,13 +3298,16 @@ impl EdidBlock {
         Ok(timings)
     }
 
-    /// Read all Type VIII enumerated timing codes from DisplayID extension blocks.
+    /// Read all Type IV/VIII enumerated timing codes from DisplayID extension blocks.
     pub fn display_id_enumerated_timings(
         &self,
     ) -> Result<Vec<DisplayIdEnumeratedTiming>, ExtensionError> {
         let blocks = self.display_id_data_blocks()?;
         let mut timings = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x06 | 0x23) {
+                continue;
+            }
             if let DisplayIdDataBlockView::EnumeratedTiming {
                 code_type, codes, ..
             } = block.view()?
@@ -3304,6 +3329,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut timings = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x03 | 0x22) {
+                continue;
+            }
             if let DisplayIdDataBlockView::DetailedTiming {
                 timings: block_timings,
             } = block.view()?
@@ -3319,6 +3347,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut timings = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x04) {
+                continue;
+            }
             if let DisplayIdDataBlockView::Type2Timing {
                 timings: block_timings,
             } = block.view()?
@@ -3334,6 +3365,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut timings = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x05) {
+                continue;
+            }
             if let DisplayIdDataBlockView::Type3Timing {
                 timings: block_timings,
             } = block.view()?
@@ -3349,6 +3383,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut timings = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x11) {
+                continue;
+            }
             if let DisplayIdDataBlockView::Type5Timing {
                 timings: block_timings,
             } = block.view()?
@@ -3364,6 +3401,9 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut timings = Vec::new();
         for block in blocks {
+            if !matches!(block.tag, 0x13) {
+                continue;
+            }
             if let DisplayIdDataBlockView::Type6Timing {
                 timings: block_timings,
             } = block.view()?
