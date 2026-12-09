@@ -1891,7 +1891,7 @@ fn encode_type2_timing(
     }
     let granule8 = |field: &'static str, value: u32, maximum_mantissa: u32| {
         let maximum = 8 + 8 * maximum_mantissa;
-        if value < 8 || value > maximum || (value - 8) % 8 != 0 {
+        if value < 8 || value > maximum || !(value - 8).is_multiple_of(8) {
             return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
                 tag,
                 index,
@@ -1945,7 +1945,7 @@ fn encode_type3_timing(
     index: usize,
     tag: u8,
 ) -> Result<[u8; 3], ExtensionWriteError> {
-    if timing.h_active < 8 || timing.h_active > 2048 || (timing.h_active - 8) % 8 != 0 {
+    if timing.h_active < 8 || timing.h_active > 2048 || !(timing.h_active - 8).is_multiple_of(8) {
         return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
             tag,
             index,
