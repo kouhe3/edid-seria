@@ -10,9 +10,10 @@ All notable changes to `edid-seria` are documented here.
 
 - Real-hardware regression corpus (`tests/fixtures`,
   `tests/real_hardware_corpus.rs`) with eight EDID sequences captured from
-  real displays: DisplayID 1.2/1.3 Type I, DisplayID 2.0 Type VII, dynamic
-  timing ranges, Adaptive Sync, HDMI Forum override counts, and raw-preserved
-  unmodeled blocks from the linuxhw/EDID collection plus one local panel.
+  real displays: seven from the linuxhw/EDID collection plus one local panel,
+  covering DisplayID 1.2/1.3 Type I, DisplayID 2.0 Type VII, dynamic timing
+  ranges, Adaptive Sync, HDMI Forum override counts, and raw-preserved
+  unmodeled blocks.
 - HDMI Forum EDID Extension Override Data Block support:
   `EdidBlock::cta_hdmi_forum_extension_count`, validation that honours the
   override (first data block of a CTA-861-H Block 1 only), count

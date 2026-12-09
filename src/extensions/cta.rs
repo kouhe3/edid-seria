@@ -872,7 +872,7 @@ impl CtaDataBlockView {
                 if timing.preferred {
                     return Err(ExtensionWriteError::InvalidCtaVtdbLength {
                         extended_tag: 0x22,
-                        length: extra.len(),
+                        length: 22 + extra.len(),
                         reason: "preferred flag is not representable in CTA Type VII",
                     });
                 }
@@ -1568,6 +1568,14 @@ impl CtaDataBlock {
                     });
                 }
                 let body = &self.payload[1..];
+                let declared_extra = usize::from((body[0] & 0x70) >> 4);
+                if body.len() < 21 + declared_extra {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 22 + declared_extra,
+                    });
+                }
                 let extra = body[21..].to_vec();
                 if extra.len() > 7 {
                     return Err(ExtensionError::InvalidCtaVtdbLength {

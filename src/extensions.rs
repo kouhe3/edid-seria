@@ -1197,7 +1197,14 @@ pub enum ExtensionWriteError {
     /// A DisplayID Adaptive Sync block descriptor size is outside 6..=13 bytes.
     InvalidDisplayIdAdaptiveSyncSize {
         /// Derived descriptor size in bytes.
-        size: u8,
+        size: usize,
+    },
+    /// DisplayID Adaptive Sync descriptors declare different reserved-tail lengths.
+    InvalidDisplayIdAdaptiveSyncTailLength {
+        /// Tail length declared by this descriptor.
+        length: usize,
+        /// Block-level tail length selected by the other descriptors.
+        expected: usize,
     },
     /// A DisplayID Adaptive Sync refresh-rate range is invalid (zero or min > max).
     InvalidDisplayIdAdaptiveSyncRange {
@@ -1395,6 +1402,10 @@ impl std::fmt::Display for ExtensionWriteError {
             Self::InvalidDisplayIdAdaptiveSyncSize { size } => write!(
                 f,
                 "DisplayID Adaptive Sync descriptor size {size} is outside 6..=13 bytes"
+            ),
+            Self::InvalidDisplayIdAdaptiveSyncTailLength { length, expected } => write!(
+                f,
+                "DisplayID Adaptive Sync descriptor tail length {length} differs from block tail length {expected}"
             ),
             Self::InvalidDisplayIdAdaptiveSyncRange {
                 min_refresh_hz,
@@ -2289,15 +2300,18 @@ fn encode_adaptive_sync_descriptors(
         .unwrap_or(0);
     if extra_len > 7 {
         return Err(ExtensionWriteError::InvalidDisplayIdAdaptiveSyncSize {
-            size: extra_len as u8,
+            size: 6 + extra_len,
         });
     }
     let mut payload = Vec::with_capacity(descriptors.len() * (6 + extra_len));
     for descriptor in descriptors {
         if descriptor.reserved.len() != extra_len {
-            return Err(ExtensionWriteError::InvalidDisplayIdAdaptiveSyncSize {
-                size: descriptor.reserved.len() as u8,
-            });
+            return Err(
+                ExtensionWriteError::InvalidDisplayIdAdaptiveSyncTailLength {
+                    length: descriptor.reserved.len(),
+                    expected: extra_len,
+                },
+            );
         }
         if descriptor.average_v_total_mode > 3 {
             return Err(ExtensionWriteError::InvalidDisplayIdFeatureField {
@@ -5378,6 +5392,39 @@ mod tests {
         assert_eq!(descriptors[0].max_duration_decrease_us(), 2_000);
         assert_eq!(descriptors[0].reserved, vec![0xAA]);
 
+        // A max refresh above 255 Hz uses the upper two bits of byte 4.
+        let mut high_rate = descriptors[0].clone();
+        high_rate.reserved.clear();
+        high_rate.max_refresh_hz = 300;
+        let encoded = DisplayIdDataBlockView::AdaptiveSync {
+            descriptors: vec![high_rate],
+        }
+        .to_data_block()
+        .unwrap();
+        assert_eq!(encoded.payload[3], 0x2B);
+        assert_eq!(encoded.payload[4], 0x01);
+        let DisplayIdDataBlockView::AdaptiveSync { descriptors } = encoded.view().unwrap() else {
+            panic!("expected AdaptiveSync view");
+        };
+        assert_eq!(descriptors[0].max_refresh_hz, 300);
+
+        let mut short_tail = descriptors[0].clone();
+        short_tail.reserved.clear();
+        let mut long_tail = descriptors[0].clone();
+        long_tail.reserved = vec![0xAA];
+        assert!(matches!(
+            DisplayIdDataBlockView::AdaptiveSync {
+                descriptors: vec![short_tail, long_tail],
+            }
+            .to_data_block(),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdAdaptiveSyncTailLength {
+                    length: 0,
+                    expected: 1,
+                }
+            )
+        ));
+
         // Rejections: wrong payload multiple and an invalid refresh range.
         let bad_length = DisplayIdDataBlock {
             tag: 0x2B,
@@ -5514,7 +5561,7 @@ mod tests {
         assert_eq!(edid_block.cta_vtdb_type_x_timings().unwrap().len(), 3);
 
         // Type VII descriptor tail bytes are preserved.
-        let mut with_extra = type7_payload;
+        let mut with_extra = type7_payload.clone();
         with_extra[1] = 0x22;
         with_extra.extend_from_slice(&[0xAA, 0xBB]);
         let with_extra = CtaDataBlock {
@@ -5552,6 +5599,20 @@ mod tests {
             Err(ExtensionError::TruncatedExtendedDataBlock {
                 extended_tag: 0x22,
                 minimum: 22,
+                ..
+            })
+        ));
+        let mut declared_tail = type7_payload;
+        declared_tail[1] = 0x12;
+        let declared_tail = CtaDataBlock {
+            tag: 7,
+            payload: declared_tail,
+        };
+        assert!(matches!(
+            declared_tail.view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x22,
+                minimum: 23,
                 ..
             })
         ));
