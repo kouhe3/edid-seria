@@ -4,7 +4,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/kouhe3/edid-seria/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/kouhe3/edid-seria/actions/workflows/ci.yml) [![Crates.io](https://img.shields.io/crates/v/edid-seria?style=flat-square)](https://crates.io/crates/edid-seria) [![docs.rs](https://img.shields.io/docsrs/edid-seria?style=flat-square)](https://docs.rs/edid-seria) [![MSRV](https://img.shields.io/badge/MSRV-1.95-blue?style=flat-square)](https://github.com/kouhe3/edid-seria) [![License](https://img.shields.io/badge/license-Unlicense-blue?style=flat-square)](#license)
 
 EDID parsing and serialization in pure Rust, with zero dependencies: the
-detailed timing model, CVT / CVT-RB / CVT-RB2 timing computation, EDID
+detailed timing model, CVT / CVT-RB / CVT-RB2 / CVT-RB3 timing computation, EDID
 base-block read/write, and the resolution → EDID override pipeline used by
 CRU-style display override tools.
 
@@ -12,7 +12,7 @@ CRU-style display override tools.
 
  - **DTD read/write** — field-level encoding and decoding of detailed timing
    descriptors, including borders and sync-type-aware polarity decoding.
-- **CVT computation** — CVT 1.1 normal blanking, CVT-RB, and CVT-RB2
+- **CVT computation** — CVT 1.1 normal blanking, CVT-RB, CVT-RB2, and CVT-RB3
   (validated field-by-field against the `cvt12.c` reference implementation).
  - **Preset tables** — PC (VESA), common wide-screen, and HDTV (CEA-861)
    timings; the HDTV table covers common modes, not every CEA VIC.
@@ -35,8 +35,8 @@ CRU-style display override tools.
    `DisplayIdDataBlockView::to_data_block` and
    `to_data_block_with_tag` encode Product Identification, Display Parameters,
    Type I/Type VII detailed timings, Type II compressed timings, Type III
-   short (CVT) timings, Type V short timings, Type VI detailed timings,
-   embedded CTA, and unknown raw blocks;
+   short (CVT) timings, Type V short timings, Type VI detailed timings, Type X
+   formula timings, embedded CTA, and unknown raw blocks;
    `DisplayIdDataBlock::encode` remains the raw block writer.
  - **High-level display inspection** — convenient `Edid` helpers (`monitor_name()`, `serial_number()`, `preferred_timing()`, `all_detailed_timings()`) that aggregate Base and CTA extension descriptors.
  - **Modeline and Hex interoperability** — X11/xrandr Modeline string formatting and
@@ -47,7 +47,7 @@ CRU-style display override tools.
 
 ```toml
 [dependencies]
-edid-seria = "0.4"
+edid-seria = "0.5"
 ```
 
 ```rust,no_run
