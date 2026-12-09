@@ -1114,6 +1114,316 @@ fn displayid_typed_encoder_roundtrips_view_and_bytes() {
 }
 
 #[test]
+fn display_id_type_ii_compressed_timing_roundtrips() {
+    use edid_seria::{
+        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdStereo3d, DisplayIdType2Timing,
+        ExtensionWriteError,
+    };
+    // 1920x1080, h_blank 280, h_fp 88, h_sw 40 (8-pixel granule), v_blank 45.
+    let timing = DisplayIdType2Timing {
+        pixel_clock_khz: 148_500,
+        h_active: 1920,
+        h_blank: 280,
+        h_sync_offset: 88,
+        h_sync_width: 40,
+        v_active: 1080,
+        v_blank: 45,
+        v_sync_offset: 4,
+        v_sync_width: 5,
+        h_sync_positive: true,
+        v_sync_positive: true,
+        interlaced: false,
+        stereo_3d: DisplayIdStereo3d::Mono,
+        preferred: true,
+    };
+    let wire = vec![
+        0x01, 0x3A, 0x00, 0x8C, 0xEF, 0x44, 0xA4, 0x37, 0x04, 0x2C, 0x34,
+    ];
+    let view = DisplayIdDataBlockView::Type2Timing {
+        timings: vec![timing],
+    };
+    let block = view.to_data_block_with_tag(0x04).unwrap();
+    assert_eq!(block.tag, 0x04);
+    assert_eq!(block.payload, wire);
+    assert_eq!(view.to_data_block().unwrap().tag, 0x04);
+    let decoded = DisplayIdDataBlock {
+        tag: 0x04,
+        revision: 0,
+        payload: wire,
+    };
+    assert_eq!(decoded.view().unwrap(), view);
+
+    // Non-granule horizontal geometry and non-multiple-of-10 clocks are rejected.
+    let mut bad = timing;
+    bad.h_active = 1922;
+    let bad_view = DisplayIdDataBlockView::Type2Timing { timings: vec![bad] };
+    assert!(matches!(
+        bad_view.to_data_block_with_tag(0x04),
+        Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            field: "h_active",
+            ..
+        })
+    ));
+    let mut bad_clock = timing;
+    bad_clock.pixel_clock_khz = 148_501;
+    let bad_clock_view = DisplayIdDataBlockView::Type2Timing {
+        timings: vec![bad_clock],
+    };
+    assert!(matches!(
+        bad_clock_view.to_data_block_with_tag(0x04),
+        Err(ExtensionWriteError::InvalidDisplayIdPixelClock { .. })
+    ));
+    // Payload length must be a whole number of 11-byte entries.
+    let truncated = DisplayIdDataBlock {
+        tag: 0x04,
+        revision: 0,
+        payload: vec![0u8; 12],
+    };
+    assert!(truncated.view().is_err());
+}
+
+#[test]
+fn display_id_type_iii_short_timing_roundtrips_and_expands_cvt() {
+    use edid_seria::{
+        DisplayIdAspectRatio, DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdType3Timing,
+        ExtensionWriteError, TimingFormula, compute_cvt,
+    };
+    let timing = DisplayIdType3Timing {
+        h_active: 1920,
+        aspect_ratio: DisplayIdAspectRatio::SixteenToNine,
+        cvt_formula: 1,
+        refresh_hz: 60,
+        interlaced: false,
+        preferred: true,
+    };
+    assert!(timing.is_reduced_blanking());
+    assert_eq!(timing.v_active(), Some(1080));
+    assert_eq!(
+        timing.to_detailed_timing(),
+        compute_cvt(1920, 1080, 60.0, TimingFormula::CVTRB)
+    );
+    let wire = vec![0x94, 239, 59];
+    let view = DisplayIdDataBlockView::Type3Timing {
+        timings: vec![timing],
+    };
+    let block = view.to_data_block_with_tag(0x05).unwrap();
+    assert_eq!(block.tag, 0x05);
+    assert_eq!(block.payload, wire);
+    let decoded = DisplayIdDataBlock {
+        tag: 0x05,
+        revision: 0,
+        payload: wire,
+    };
+    assert_eq!(decoded.view().unwrap(), view);
+
+    // Undefined aspect (code 8) decodes but derives no height; bytes round-trip.
+    let undefined = DisplayIdDataBlock {
+        tag: 0x05,
+        revision: 0,
+        payload: vec![0x98, 239, 59],
+    };
+    let undefined_view = undefined.view().unwrap();
+    assert_eq!(
+        undefined_view,
+        DisplayIdDataBlockView::Type3Timing {
+            timings: vec![DisplayIdType3Timing {
+                aspect_ratio: DisplayIdAspectRatio::Calculated,
+                ..timing
+            }],
+        }
+    );
+    if let DisplayIdDataBlockView::Type3Timing { timings } = &undefined_view {
+        assert_eq!(timings[0].v_active(), None);
+        assert_eq!(timings[0].to_detailed_timing(), None);
+    }
+    assert_eq!(
+        undefined_view.to_data_block_with_tag(0x05).unwrap().payload,
+        vec![0x98, 239, 59]
+    );
+
+    let mut bad = timing;
+    bad.refresh_hz = 0;
+    let bad_view = DisplayIdDataBlockView::Type3Timing { timings: vec![bad] };
+    assert!(matches!(
+        bad_view.to_data_block_with_tag(0x05),
+        Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            field: "refresh_hz",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn display_id_type_vi_detailed_timing_roundtrips_variable_entries() {
+    use edid_seria::{
+        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdStereo3d, DisplayIdType6SizeInfo,
+        DisplayIdType6Timing, EdidBlock,
+    };
+    let plain = DisplayIdType6Timing {
+        pixel_clock_khz: 148_500,
+        h_active: 1920,
+        h_blank: 280,
+        h_sync_offset: 88,
+        h_sync_width: 44,
+        v_active: 1080,
+        v_blank: 45,
+        v_sync_offset: 4,
+        v_sync_width: 5,
+        h_sync_positive: true,
+        v_sync_positive: true,
+        interlaced: false,
+        stereo_3d: DisplayIdStereo3d::Mono,
+        preferred: true,
+        size_info: None,
+    };
+    let plain_wire = vec![
+        0x13, 0x44, 0x82, 0x7F, 0x87, 0x37, 0x84, 0x17, 0x57, 0x01, 0x2B, 0x2C, 0x03, 0x04,
+    ];
+    let sized = DisplayIdType6Timing {
+        size_info: Some(DisplayIdType6SizeInfo {
+            aspect_multiplier_raw: 85,
+            vertical_size_stored: 299,
+            size_multiplier_minus1: 0,
+        }),
+        ..plain
+    };
+    let sized_wire = vec![
+        0x13, 0x44, 0xC2, 0x7F, 0x87, 0x37, 0x84, 0x17, 0x57, 0x01, 0x2B, 0x2C, 0x03, 0x04, 0x55,
+        0x2B, 0x01,
+    ];
+    assert_eq!(sized.size_info.unwrap().vertical_size_mm(), 300);
+    assert_eq!(sized.size_info.unwrap().horizontal_size_mm(), 298);
+
+    // Mixed 14/17-byte entries in one payload decode in order and re-encode exactly.
+    let mut mixed_wire = plain_wire.clone();
+    mixed_wire.extend_from_slice(&sized_wire);
+    let block = DisplayIdDataBlock {
+        tag: 0x13,
+        revision: 0,
+        payload: mixed_wire.clone(),
+    };
+    let view = block.view().unwrap();
+    assert_eq!(
+        view,
+        DisplayIdDataBlockView::Type6Timing {
+            timings: vec![plain, sized],
+        }
+    );
+    assert_eq!(
+        view.to_data_block_with_tag(0x13).unwrap().payload,
+        mixed_wire
+    );
+    assert_eq!(view.to_data_block().unwrap().tag, 0x13);
+
+    let edid_block = EdidBlock::from_display_id_data_blocks(
+        0x20,
+        2,
+        0,
+        &[DisplayIdDataBlock {
+            tag: 0x13,
+            revision: 0,
+            payload: mixed_wire,
+        }],
+    )
+    .unwrap();
+    assert_eq!(edid_block.display_id_type6_timings().unwrap().len(), 2);
+
+    // A 17-byte entry truncated to 15 bytes is a structured error, not a panic.
+    let truncated = DisplayIdDataBlock {
+        tag: 0x13,
+        revision: 0,
+        payload: sized_wire[..15].to_vec(),
+    };
+    assert!(matches!(
+        truncated.view(),
+        Err(edid_seria::ExtensionError::InvalidDisplayIdDataBlockLength { minimum: 17, .. })
+    ));
+}
+
+#[test]
+fn display_id_type_ii_iii_vi_aggregate_into_capabilities() {
+    use edid_seria::{
+        DisplayIdAspectRatio, DisplayIdDataBlockView, DisplayIdStereo3d, DisplayIdType2Timing,
+        DisplayIdType3Timing, DisplayIdType6Timing, Edid, EdidBlock,
+    };
+    let type2 = DisplayIdDataBlockView::Type2Timing {
+        timings: vec![DisplayIdType2Timing {
+            pixel_clock_khz: 148_500,
+            h_active: 1920,
+            h_blank: 280,
+            h_sync_offset: 88,
+            h_sync_width: 40,
+            v_active: 1080,
+            v_blank: 45,
+            v_sync_offset: 4,
+            v_sync_width: 5,
+            h_sync_positive: true,
+            v_sync_positive: true,
+            interlaced: false,
+            stereo_3d: DisplayIdStereo3d::Mono,
+            preferred: true,
+        }],
+    }
+    .to_data_block()
+    .unwrap();
+    let type3 = DisplayIdDataBlockView::Type3Timing {
+        timings: vec![DisplayIdType3Timing {
+            h_active: 1920,
+            aspect_ratio: DisplayIdAspectRatio::SixteenToNine,
+            cvt_formula: 1,
+            refresh_hz: 60,
+            interlaced: false,
+            preferred: true,
+        }],
+    }
+    .to_data_block()
+    .unwrap();
+    let type6 = DisplayIdDataBlockView::Type6Timing {
+        timings: vec![DisplayIdType6Timing {
+            pixel_clock_khz: 148_500,
+            h_active: 1920,
+            h_blank: 280,
+            h_sync_offset: 88,
+            h_sync_width: 44,
+            v_active: 1080,
+            v_blank: 45,
+            v_sync_offset: 4,
+            v_sync_width: 5,
+            h_sync_positive: true,
+            v_sync_positive: true,
+            interlaced: false,
+            stereo_3d: DisplayIdStereo3d::Mono,
+            preferred: true,
+            size_info: None,
+        }],
+    }
+    .to_data_block()
+    .unwrap();
+    let display_id =
+        EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[type2, type3, type6]).unwrap();
+    let edid = Edid {
+        base: EdidBlock::new_default(),
+        extensions: vec![display_id],
+    };
+    let caps = edid.display_capabilities();
+    assert!(
+        caps.timings
+            .iter()
+            .any(|t| matches!(t.timing, edid_seria::DisplayTiming::DisplayIdType2(_)))
+    );
+    assert!(
+        caps.timings
+            .iter()
+            .any(|t| matches!(t.timing, edid_seria::DisplayTiming::DisplayIdType3(_)))
+    );
+    assert!(
+        caps.timings
+            .iter()
+            .any(|t| matches!(t.timing, edid_seria::DisplayTiming::DisplayIdType6(_)))
+    );
+}
+
+#[test]
 fn displayid_type_vii_encoder_roundtrips_maximum_pixel_clock() {
     use edid_seria::{
         DisplayIdAspectRatio, DisplayIdDataBlockView, DisplayIdDetailedTiming, DisplayIdStereo3d,

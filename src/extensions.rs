@@ -208,6 +208,192 @@ pub struct DisplayIdDetailedTiming {
     pub ycbcr420: bool,
 }
 
+/// One DisplayID Type II compressed timing entry (tag `0x04`, 11 bytes).
+///
+/// Horizontal fields use an 8-pixel granule (`8 + 8 * mantissa`); vertical
+/// fields use a 1-line granule (`1 + mantissa`). Back porches are derived as
+/// `blank - sync_offset - sync_width` and are not stored. The stored values
+/// are kept as decoded from the wire (interlaced timings are not halved),
+/// matching the Type I/VII detailed timing view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdType2Timing {
+    /// Pixel clock in kHz (multiple of 10; wire unit is 10 kHz).
+    pub pixel_clock_khz: u32,
+    /// Active horizontal pixels (`8 + 8 *` 9-bit mantissa).
+    pub h_active: u32,
+    /// Horizontal blanking pixels (`8 + 8 *` 7-bit mantissa).
+    pub h_blank: u32,
+    /// Horizontal sync offset (front porch) in pixels (4-bit mantissa).
+    pub h_sync_offset: u32,
+    /// Horizontal sync width in pixels (4-bit mantissa).
+    pub h_sync_width: u32,
+    /// Active vertical lines (`1 +` 12-bit mantissa).
+    pub v_active: u32,
+    /// Vertical blanking lines (`1 +` 8-bit mantissa).
+    pub v_blank: u32,
+    /// Vertical sync offset (front porch) in lines (4-bit mantissa).
+    pub v_sync_offset: u32,
+    /// Vertical sync width in lines (4-bit mantissa).
+    pub v_sync_width: u32,
+    /// Horizontal sync polarity (byte 3 bit 3).
+    pub h_sync_positive: bool,
+    /// Vertical sync polarity (byte 3 bit 2).
+    pub v_sync_positive: bool,
+    /// Whether the timing is interlaced (byte 3 bit 4).
+    pub interlaced: bool,
+    /// Stereoscopic 3D mode (byte 3 bits 6:5).
+    pub stereo_3d: DisplayIdStereo3d,
+    /// Preferred timing (byte 3 bit 7).
+    pub preferred: bool,
+}
+
+/// One DisplayID Type III short timing entry (tag `0x05`, 3 bytes).
+///
+/// Only the active width, aspect ratio, CVT formula, refresh rate, and
+/// flags are stored; the active height and full blanking are derived via
+/// [`Self::v_active`] and [`Self::to_detailed_timing`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdType3Timing {
+    /// Active horizontal pixels (`8 + 8 *` 8-bit mantissa, 8..=2048).
+    pub h_active: u32,
+    /// Aspect ratio code (byte 0 bits 3:0).
+    pub aspect_ratio: DisplayIdAspectRatio,
+    /// Raw CVT formula bits (byte 0 bits 6:4): 0 = standard blanking,
+    /// 1 = reduced blanking; values above 1 are reserved and preserved.
+    pub cvt_formula: u8,
+    /// Vertical refresh rate in Hz (1..=128; wire stores rate - 1 in 7 bits).
+    pub refresh_hz: u16,
+    /// Whether the timing is interlaced (byte 2 bit 7).
+    pub interlaced: bool,
+    /// Preferred timing (byte 0 bit 7).
+    pub preferred: bool,
+}
+
+impl DisplayIdType3Timing {
+    /// Whether the CVT formula bits select reduced blanking (value 1).
+    #[must_use]
+    pub const fn is_reduced_blanking(&self) -> bool {
+        self.cvt_formula == 1
+    }
+
+    /// Active vertical lines derived from `h_active` and the aspect ratio.
+    ///
+    /// Returns `None` for undefined/reserved aspect ratios and when the
+    /// derivation does not yield a whole number of lines.
+    #[must_use]
+    pub fn v_active(&self) -> Option<u32> {
+        let (width, height) = display_id_aspect_parts(self.aspect_ratio)?;
+        let scaled = self.h_active.checked_mul(height)?;
+        let lines = scaled / width;
+        (lines > 0 && scaled % width == 0).then_some(lines)
+    }
+
+    /// Expand to a full detailed timing via the crate CVT computation.
+    ///
+    /// Returns `None` when the aspect ratio cannot derive a height or the
+    /// CVT formula bits are reserved (above 1).
+    #[must_use]
+    pub fn to_detailed_timing(&self) -> Option<crate::timing::DetailedTiming> {
+        let formula = match self.cvt_formula {
+            0 => crate::timing::TimingFormula::CVT,
+            1 => crate::timing::TimingFormula::CVTRB,
+            _ => return None,
+        };
+        crate::timing::compute_cvt(
+            self.h_active,
+            self.v_active()?,
+            f64::from(self.refresh_hz),
+            formula,
+        )
+    }
+}
+
+/// Width/height ratio parts for a DisplayID aspect ratio code, if defined.
+fn display_id_aspect_parts(aspect_ratio: DisplayIdAspectRatio) -> Option<(u32, u32)> {
+    Some(match aspect_ratio {
+        DisplayIdAspectRatio::OneToOne => (1, 1),
+        DisplayIdAspectRatio::FiveToFour => (5, 4),
+        DisplayIdAspectRatio::FourToThree => (4, 3),
+        DisplayIdAspectRatio::FifteenToNine => (15, 9),
+        DisplayIdAspectRatio::SixteenToNine => (16, 9),
+        DisplayIdAspectRatio::SixteenToTen => (16, 10),
+        DisplayIdAspectRatio::SixtyFourToTwentySeven => (64, 27),
+        DisplayIdAspectRatio::TwoHundredFiftySixToOneThirtyFive => (256, 135),
+        DisplayIdAspectRatio::Calculated | DisplayIdAspectRatio::Reserved(_) => return None,
+    })
+}
+
+/// Optional aspect/size segment of a DisplayID Type VI timing (bytes 14..16).
+///
+/// Present only in the 17-byte form of a Type VI descriptor (bit 22 of the
+/// pixel-clock field). The adaptive aspect multiplier is
+/// `aspect_multiplier_raw * 3 / 256` times the vertical size, and the size
+/// multiplier is `size_multiplier_minus1 + 1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdType6SizeInfo {
+    /// Raw adaptive aspect multiplier byte (byte 14).
+    pub aspect_multiplier_raw: u8,
+    /// Stored vertical size (12 bits, byte 15 and byte 16 low nibble).
+    pub vertical_size_stored: u16,
+    /// Stored size multiplier minus 1 (byte 16 high nibble).
+    pub size_multiplier_minus1: u8,
+}
+
+impl DisplayIdType6SizeInfo {
+    /// Vertical image size in millimetres:
+    /// `(size_multiplier_minus1 + 1) * (vertical_size_stored + 1)`.
+    #[must_use]
+    pub const fn vertical_size_mm(&self) -> u32 {
+        (self.size_multiplier_minus1 as u32 + 1) * (self.vertical_size_stored as u32 + 1)
+    }
+
+    /// Horizontal image size in millimetres (integer-truncated):
+    /// `vertical_size_mm * aspect_multiplier_raw * 3 / 256`.
+    #[must_use]
+    pub const fn horizontal_size_mm(&self) -> u32 {
+        self.vertical_size_mm() * self.aspect_multiplier_raw as u32 * 3 / 256
+    }
+}
+
+/// One DisplayID Type VI detailed timing entry (tag `0x13`).
+///
+/// Entries are 14 bytes, or 17 bytes when [`Self::size_info`] is present.
+/// Stored fields are value-minus-1 on the wire (pixel clock in 1 kHz units),
+/// like Type I/VII, but packed into 14/17 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdType6Timing {
+    /// Pixel clock in kHz (22-bit stored value plus 1).
+    pub pixel_clock_khz: u32,
+    /// Active horizontal pixels (15-bit stored value plus 1).
+    pub h_active: u32,
+    /// Horizontal blanking pixels (12-bit stored value plus 1).
+    pub h_blank: u32,
+    /// Horizontal sync offset (front porch) in pixels (12-bit stored plus 1).
+    pub h_sync_offset: u32,
+    /// Horizontal sync width in pixels (8-bit stored value plus 1).
+    pub h_sync_width: u32,
+    /// Active vertical lines (15-bit stored value plus 1).
+    pub v_active: u32,
+    /// Vertical blanking lines (8-bit stored value plus 1).
+    pub v_blank: u32,
+    /// Vertical sync offset (front porch) in lines (8-bit stored plus 1).
+    pub v_sync_offset: u32,
+    /// Vertical sync width in lines (4-bit stored value plus 1).
+    pub v_sync_width: u32,
+    /// Horizontal sync polarity (bit 15 of the H-active word).
+    pub h_sync_positive: bool,
+    /// Vertical sync polarity (bit 15 of the V-active word).
+    pub v_sync_positive: bool,
+    /// Whether the timing is interlaced (byte 13 bit 7).
+    pub interlaced: bool,
+    /// Stereoscopic 3D mode (byte 13 bits 6:5).
+    pub stereo_3d: DisplayIdStereo3d,
+    /// Preferred timing (bit 23 of the pixel-clock field).
+    pub preferred: bool,
+    /// Optional aspect/size segment; present iff the entry is 17 bytes.
+    pub size_info: Option<DisplayIdType6SizeInfo>,
+}
+
 /// Typed DisplayID 1.x or 2.x Display Parameters Data Block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayIdDisplayParameters {
@@ -558,6 +744,21 @@ pub enum DisplayIdDataBlockView {
     FormulaTiming {
         /// Formula-based timing descriptors in source order.
         timings: Vec<DisplayIdFormulaTiming>,
+    },
+    /// DisplayID Type II compressed timings (Tag 0x04).
+    Type2Timing {
+        /// Timing entries in source order.
+        timings: Vec<DisplayIdType2Timing>,
+    },
+    /// DisplayID Type III short timings (Tag 0x05).
+    Type3Timing {
+        /// Timing entries in source order.
+        timings: Vec<DisplayIdType3Timing>,
+    },
+    /// DisplayID Type VI detailed timings (Tag 0x13).
+    Type6Timing {
+        /// Timing entries in source order.
+        timings: Vec<DisplayIdType6Timing>,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -1038,6 +1239,15 @@ impl DisplayIdDataBlock {
             0x24 => Ok(DisplayIdDataBlockView::FormulaTiming {
                 timings: decode_formula_timings(self)?,
             }),
+            0x04 => Ok(DisplayIdDataBlockView::Type2Timing {
+                timings: decode_type2_timings(self)?,
+            }),
+            0x05 => Ok(DisplayIdDataBlockView::Type3Timing {
+                timings: decode_type3_timings(self)?,
+            }),
+            0x13 => Ok(DisplayIdDataBlockView::Type6Timing {
+                timings: decode_type6_timings(self)?,
+            }),
             0x12 | 0x28 => Ok(DisplayIdDataBlockView::TiledDisplayTopology {
                 topology: decode_tiled_display_topology(self)?,
             }),
@@ -1077,6 +1287,9 @@ impl DisplayIdDataBlockView {
             }
             Self::InterfaceFeatures { .. } => 0x26,
             Self::FormulaTiming { .. } => 0x24,
+            Self::Type2Timing { .. } => 0x04,
+            Self::Type3Timing { .. } => 0x05,
+            Self::Type6Timing { .. } => 0x13,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
             Self::VideoTimingRange1x { .. } => 0x09,
@@ -1499,6 +1712,76 @@ impl DisplayIdDataBlockView {
                     payload,
                 })
             }
+            Self::Type2Timing { timings } if tag == 0x04 => {
+                if timings.is_empty() {
+                    return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
+                        tag,
+                        length: 0,
+                        minimum: 11,
+                    });
+                }
+                let length = timings.len().checked_mul(11).ok_or(
+                    ExtensionWriteError::DisplayIdPayloadTooLong {
+                        length: usize::MAX,
+                        maximum: MAX_DISPLAY_ID_PAYLOAD,
+                    },
+                )?;
+                check_display_id_payload_length(length)?;
+                let mut payload = Vec::with_capacity(length);
+                for (index, timing) in timings.iter().enumerate() {
+                    payload.extend_from_slice(&encode_type2_timing(timing, index, tag)?);
+                }
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::Type3Timing { timings } if tag == 0x05 => {
+                if timings.is_empty() {
+                    return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
+                        tag,
+                        length: 0,
+                        minimum: 3,
+                    });
+                }
+                let length = timings.len().checked_mul(3).ok_or(
+                    ExtensionWriteError::DisplayIdPayloadTooLong {
+                        length: usize::MAX,
+                        maximum: MAX_DISPLAY_ID_PAYLOAD,
+                    },
+                )?;
+                check_display_id_payload_length(length)?;
+                let mut payload = Vec::with_capacity(length);
+                for (index, timing) in timings.iter().enumerate() {
+                    payload.extend_from_slice(&encode_type3_timing(timing, index, tag)?);
+                }
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::Type6Timing { timings } if tag == 0x13 => {
+                if timings.is_empty() {
+                    return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
+                        tag,
+                        length: 0,
+                        minimum: 14,
+                    });
+                }
+                let length = timings.iter().map(type6_timing_len).sum::<usize>();
+                check_display_id_payload_length(length)?;
+                let mut payload = Vec::with_capacity(length);
+                for (index, timing) in timings.iter().enumerate() {
+                    payload.extend_from_slice(&encode_type6_timing(timing, index, tag)?);
+                }
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
             _ => Err(ExtensionWriteError::InvalidDisplayIdTag { tag }),
         }
     }
@@ -1581,6 +1864,195 @@ fn encode_display_id_timing(
     Ok(bytes)
 }
 
+fn type6_timing_len(timing: &DisplayIdType6Timing) -> usize {
+    if timing.size_info.is_some() { 17 } else { 14 }
+}
+
+fn encode_type2_timing(
+    timing: &DisplayIdType2Timing,
+    index: usize,
+    tag: u8,
+) -> Result<[u8; 11], ExtensionWriteError> {
+    if timing.pixel_clock_khz == 0 || !timing.pixel_clock_khz.is_multiple_of(10) {
+        return Err(ExtensionWriteError::InvalidDisplayIdPixelClock {
+            index,
+            value: timing.pixel_clock_khz,
+        });
+    }
+    let pixel_unit = timing.pixel_clock_khz / 10;
+    if !(1..=0x0100_0000).contains(&pixel_unit) {
+        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            tag,
+            index,
+            field: "pixel_clock_khz",
+            value: timing.pixel_clock_khz,
+            maximum: 0x0100_0000 * 10,
+        });
+    }
+    let granule8 = |field: &'static str, value: u32, maximum_mantissa: u32| {
+        let maximum = 8 + 8 * maximum_mantissa;
+        if value < 8 || value > maximum || !(value - 8).is_multiple_of(8) {
+            return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                tag,
+                index,
+                field,
+                value,
+                maximum,
+            });
+        }
+        Ok((value - 8) / 8)
+    };
+    let minus_one =
+        |field: &'static str, value: u32, maximum: u32| -> Result<u32, ExtensionWriteError> {
+            if !(1..=maximum).contains(&value) {
+                return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                    tag,
+                    index,
+                    field,
+                    value,
+                    maximum,
+                });
+            }
+            Ok(value - 1)
+        };
+    let h_active = granule8("h_active", timing.h_active, 511)?;
+    let h_blank = granule8("h_blank", timing.h_blank, 127)?;
+    let h_offset = granule8("h_sync_offset", timing.h_sync_offset, 15)?;
+    let h_width = granule8("h_sync_width", timing.h_sync_width, 15)?;
+    let v_active = minus_one("v_active", timing.v_active, 4096)?;
+    let v_blank = minus_one("v_blank", timing.v_blank, 256)?;
+    let v_offset = minus_one("v_sync_offset", timing.v_sync_offset, 16)?;
+    let v_width = minus_one("v_sync_width", timing.v_sync_width, 16)?;
+    let mut bytes = [0u8; 11];
+    bytes[0..3].copy_from_slice(&(pixel_unit - 1).to_le_bytes()[..3]);
+    bytes[3] = (u8::from(timing.preferred) << 7)
+        | (timing.stereo_3d.bits() << 5)
+        | (u8::from(timing.interlaced) << 4)
+        | (u8::from(timing.h_sync_positive) << 3)
+        | (u8::from(timing.v_sync_positive) << 2);
+    bytes[4] = (h_active & 0xFF) as u8;
+    bytes[5] = (((h_active >> 8) & 0x01) as u8) | (((h_blank & 0x7F) as u8) << 1);
+    bytes[6] = (((h_offset & 0x0F) as u8) << 4) | ((h_width & 0x0F) as u8);
+    bytes[7] = (v_active & 0xFF) as u8;
+    bytes[8] = ((v_active >> 8) & 0x0F) as u8;
+    bytes[9] = v_blank as u8;
+    bytes[10] = (((v_offset & 0x0F) as u8) << 4) | ((v_width & 0x0F) as u8);
+    Ok(bytes)
+}
+
+fn encode_type3_timing(
+    timing: &DisplayIdType3Timing,
+    index: usize,
+    tag: u8,
+) -> Result<[u8; 3], ExtensionWriteError> {
+    if timing.h_active < 8 || timing.h_active > 2048 || !(timing.h_active - 8).is_multiple_of(8) {
+        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            tag,
+            index,
+            field: "h_active",
+            value: timing.h_active,
+            maximum: 2048,
+        });
+    }
+    if timing.cvt_formula > 7 {
+        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            tag,
+            index,
+            field: "cvt_formula",
+            value: u32::from(timing.cvt_formula),
+            maximum: 7,
+        });
+    }
+    if !(1..=128).contains(&timing.refresh_hz) {
+        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+            tag,
+            index,
+            field: "refresh_hz",
+            value: u32::from(timing.refresh_hz),
+            maximum: 128,
+        });
+    }
+    Ok([
+        (u8::from(timing.preferred) << 7)
+            | ((timing.cvt_formula & 0x07) << 4)
+            | timing.aspect_ratio.nibble(),
+        ((timing.h_active - 8) / 8) as u8,
+        (u8::from(timing.interlaced) << 7) | ((timing.refresh_hz - 1) & 0x7F) as u8,
+    ])
+}
+
+fn encode_type6_timing(
+    timing: &DisplayIdType6Timing,
+    index: usize,
+    tag: u8,
+) -> Result<Vec<u8>, ExtensionWriteError> {
+    let encode_field = |field: &'static str, value: u32, maximum: u32| {
+        if !(1..=maximum).contains(&value) {
+            return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                tag,
+                index,
+                field,
+                value,
+                maximum,
+            });
+        }
+        Ok(value - 1)
+    };
+    let pixel = encode_field("pixel_clock_khz", timing.pixel_clock_khz, 0x40_0000)?;
+    let h_active = encode_field("h_active", timing.h_active, 32_768)?;
+    let h_blank = encode_field("h_blank", timing.h_blank, 4096)?;
+    let h_offset = encode_field("h_sync_offset", timing.h_sync_offset, 4096)?;
+    let h_width = encode_field("h_sync_width", timing.h_sync_width, 256)?;
+    let v_active = encode_field("v_active", timing.v_active, 32_768)?;
+    let v_blank = encode_field("v_blank", timing.v_blank, 256)?;
+    let v_offset = encode_field("v_sync_offset", timing.v_sync_offset, 256)?;
+    let v_width = encode_field("v_sync_width", timing.v_sync_width, 16)?;
+    if let Some(size_info) = timing.size_info {
+        if size_info.vertical_size_stored > 4095 {
+            return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                tag,
+                index,
+                field: "vertical_size_stored",
+                value: u32::from(size_info.vertical_size_stored),
+                maximum: 4095,
+            });
+        }
+        if size_info.size_multiplier_minus1 > 15 {
+            return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                tag,
+                index,
+                field: "size_multiplier_minus1",
+                value: u32::from(size_info.size_multiplier_minus1),
+                maximum: 15,
+            });
+        }
+    }
+    let mut bytes = vec![0u8; type6_timing_len(timing)];
+    let clock =
+        pixel | (u32::from(timing.size_info.is_some()) << 22) | (u32::from(timing.preferred) << 23);
+    bytes[0..3].copy_from_slice(&clock.to_le_bytes()[..3]);
+    let h_word = h_active | (u32::from(timing.h_sync_positive) << 15);
+    bytes[3..5].copy_from_slice(&(h_word as u16).to_le_bytes());
+    let v_word = v_active | (u32::from(timing.v_sync_positive) << 15);
+    bytes[5..7].copy_from_slice(&(v_word as u16).to_le_bytes());
+    bytes[7] = (h_blank & 0xFF) as u8;
+    bytes[8] = (h_offset & 0xFF) as u8;
+    bytes[9] = (((h_blank >> 8) & 0x0F) as u8) | ((((h_offset >> 8) & 0x0F) as u8) << 4);
+    bytes[10] = h_width as u8;
+    bytes[11] = v_blank as u8;
+    bytes[12] = v_offset as u8;
+    bytes[13] = ((v_width & 0x0F) as u8)
+        | (timing.stereo_3d.bits() << 5)
+        | (u8::from(timing.interlaced) << 7);
+    if let Some(size_info) = timing.size_info {
+        bytes[14] = size_info.aspect_multiplier_raw;
+        bytes[15] = (size_info.vertical_size_stored & 0xFF) as u8;
+        bytes[16] = ((size_info.size_multiplier_minus1 & 0x0F) << 4)
+            | (((size_info.vertical_size_stored >> 8) & 0x0F) as u8);
+    }
+    Ok(bytes)
+}
+
 fn decode_detailed_timings(
     block: &DisplayIdDataBlock,
     type_one: bool,
@@ -1620,6 +2092,129 @@ fn decode_detailed_timings(
             preferred: block_revision < 2 && bit7,
             ycbcr420: block_revision >= 2 && bit7,
         });
+    }
+    Ok(timings)
+}
+
+fn decode_type2_timings(
+    block: &DisplayIdDataBlock,
+) -> Result<Vec<DisplayIdType2Timing>, ExtensionError> {
+    if block.payload.is_empty() || !block.payload.len().is_multiple_of(11) {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: block.payload.len(),
+            minimum: 11,
+            multiple: 11,
+        });
+    }
+    let mut timings = Vec::with_capacity(block.payload.len() / 11);
+    for bytes in block.payload.as_chunks::<11>().0 {
+        let flags = bytes[3];
+        let pixel_unit = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]) + 1;
+        timings.push(DisplayIdType2Timing {
+            pixel_clock_khz: pixel_unit * 10,
+            h_active: 8 + 8 * (u32::from(bytes[4]) | (u32::from(bytes[5] & 0x01) << 8)),
+            h_blank: 8 + 8 * u32::from((bytes[5] >> 1) & 0x7F),
+            h_sync_offset: 8 + 8 * u32::from((bytes[6] >> 4) & 0x0F),
+            h_sync_width: 8 + 8 * u32::from(bytes[6] & 0x0F),
+            v_active: 1 + u32::from(bytes[7]) + (u32::from(bytes[8] & 0x0F) << 8),
+            v_blank: 1 + u32::from(bytes[9]),
+            v_sync_offset: 1 + u32::from((bytes[10] >> 4) & 0x0F),
+            v_sync_width: 1 + u32::from(bytes[10] & 0x0F),
+            h_sync_positive: flags & 0x08 != 0,
+            v_sync_positive: flags & 0x04 != 0,
+            interlaced: flags & 0x10 != 0,
+            stereo_3d: DisplayIdStereo3d::from_bits((flags >> 5) & 0x03),
+            preferred: flags & 0x80 != 0,
+        });
+    }
+    Ok(timings)
+}
+
+fn decode_type3_timings(
+    block: &DisplayIdDataBlock,
+) -> Result<Vec<DisplayIdType3Timing>, ExtensionError> {
+    if block.payload.is_empty() || !block.payload.len().is_multiple_of(3) {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: block.payload.len(),
+            minimum: 3,
+            multiple: 3,
+        });
+    }
+    let mut timings = Vec::with_capacity(block.payload.len() / 3);
+    for bytes in block.payload.as_chunks::<3>().0 {
+        timings.push(DisplayIdType3Timing {
+            h_active: 8 + 8 * u32::from(bytes[1]),
+            aspect_ratio: DisplayIdAspectRatio::from_nibble(bytes[0] & 0x0F),
+            cvt_formula: (bytes[0] >> 4) & 0x07,
+            refresh_hz: u16::from(bytes[2] & 0x7F) + 1,
+            interlaced: bytes[2] & 0x80 != 0,
+            preferred: bytes[0] & 0x80 != 0,
+        });
+    }
+    Ok(timings)
+}
+
+fn decode_type6_timings(
+    block: &DisplayIdDataBlock,
+) -> Result<Vec<DisplayIdType6Timing>, ExtensionError> {
+    if block.payload.is_empty() {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: 0,
+            minimum: 14,
+            multiple: 0,
+        });
+    }
+    let mut timings = Vec::new();
+    let mut offset = 0usize;
+    while offset < block.payload.len() {
+        let remaining = &block.payload[offset..];
+        if remaining.len() < 14 {
+            return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: block.tag,
+                length: block.payload.len(),
+                minimum: 14,
+                multiple: 0,
+            });
+        }
+        let has_size_info = remaining[2] & 0x40 != 0;
+        let entry_len = if has_size_info { 17 } else { 14 };
+        if remaining.len() < entry_len {
+            return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: block.tag,
+                length: block.payload.len(),
+                minimum: entry_len,
+                multiple: 0,
+            });
+        }
+        let bytes = &remaining[..entry_len];
+        let clock = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
+        let h_word = u16::from_le_bytes([bytes[3], bytes[4]]);
+        let v_word = u16::from_le_bytes([bytes[5], bytes[6]]);
+        timings.push(DisplayIdType6Timing {
+            pixel_clock_khz: (clock & 0x3F_FFFF) + 1,
+            h_active: u32::from(h_word & 0x7FFF) + 1,
+            h_blank: (u32::from(bytes[7]) | (u32::from(bytes[9] & 0x0F) << 8)) + 1,
+            h_sync_offset: (u32::from(bytes[8]) | (u32::from(bytes[9] & 0xF0) << 4)) + 1,
+            h_sync_width: u32::from(bytes[10]) + 1,
+            v_active: u32::from(v_word & 0x7FFF) + 1,
+            v_blank: u32::from(bytes[11]) + 1,
+            v_sync_offset: u32::from(bytes[12]) + 1,
+            v_sync_width: u32::from(bytes[13] & 0x0F) + 1,
+            h_sync_positive: h_word & 0x8000 != 0,
+            v_sync_positive: v_word & 0x8000 != 0,
+            interlaced: bytes[13] & 0x80 != 0,
+            stereo_3d: DisplayIdStereo3d::from_bits((bytes[13] >> 5) & 0x03),
+            preferred: clock & 0x80_0000 != 0,
+            size_info: has_size_info.then(|| DisplayIdType6SizeInfo {
+                aspect_multiplier_raw: bytes[14],
+                vertical_size_stored: u16::from(bytes[15]) | (u16::from(bytes[16] & 0x0F) << 8),
+                size_multiplier_minus1: bytes[16] >> 4,
+            }),
+        });
+        offset += entry_len;
     }
     Ok(timings)
 }
@@ -2565,6 +3160,51 @@ impl EdidBlock {
         let mut timings = Vec::new();
         for block in blocks {
             if let DisplayIdDataBlockView::DetailedTiming {
+                timings: block_timings,
+            } = block.view()?
+            {
+                timings.extend(block_timings);
+            }
+        }
+        Ok(timings)
+    }
+
+    /// Read all Type II compressed timings from DisplayID extension blocks.
+    pub fn display_id_type2_timings(&self) -> Result<Vec<DisplayIdType2Timing>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut timings = Vec::new();
+        for block in blocks {
+            if let DisplayIdDataBlockView::Type2Timing {
+                timings: block_timings,
+            } = block.view()?
+            {
+                timings.extend(block_timings);
+            }
+        }
+        Ok(timings)
+    }
+
+    /// Read all Type III short timings from DisplayID extension blocks.
+    pub fn display_id_type3_timings(&self) -> Result<Vec<DisplayIdType3Timing>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut timings = Vec::new();
+        for block in blocks {
+            if let DisplayIdDataBlockView::Type3Timing {
+                timings: block_timings,
+            } = block.view()?
+            {
+                timings.extend(block_timings);
+            }
+        }
+        Ok(timings)
+    }
+
+    /// Read all Type VI detailed timings from DisplayID extension blocks.
+    pub fn display_id_type6_timings(&self) -> Result<Vec<DisplayIdType6Timing>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut timings = Vec::new();
+        for block in blocks {
+            if let DisplayIdDataBlockView::Type6Timing {
                 timings: block_timings,
             } = block.view()?
             {
