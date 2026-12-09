@@ -46,7 +46,7 @@ CRU-style display override tools.
 
 ```toml
 [dependencies]
-edid-seria = "0.3"
+edid-seria = "0.4"
 ```
 
 ```rust,no_run
