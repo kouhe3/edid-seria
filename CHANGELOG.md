@@ -16,6 +16,15 @@ All notable changes to `edid-seria` are documented here.
   override (first data block of a CTA-861-H Block 1 only), count
   synchronisation when extensions are inserted or removed, and support in the
   resolution serializers.
+- CVT-RB3 timing computation: `TimingFormula::CVTRB3`, `CvtRb3Options`, and
+  `compute_cvt_rb3`, including the 80-200 pixel horizontal-blanking range,
+  300-920 µs vertical-blanking range, early-vsync placement, and
+  edid-decode-compatible clamping.
+- DisplayID Type X formula-based timings (tag `0x2A`):
+  `DisplayIdTypeXTiming`, the `TypeXTiming` data-block view, the
+  `display_id_type_x_timings` accessor, capability aggregation, a typed
+  encoder, and expansion through CVT-RB, CVT-RB2 (including the 1000/1001
+  variant), and CVT-RB3.
 
 ### Fixed
 
@@ -28,11 +37,15 @@ All notable changes to `edid-seria` are documented here.
   48-160 Hz HF-VSDB previously decoded as 32-707 Hz).
 - AMD FreeSync VSDB flags, minimum, and maximum refresh rates used shifted
   offsets; version 3 blocks now read the 10-bit maximum refresh rate.
+- CVT and CVT-RB minimum vertical back porches now use 7 lines as specified;
+  the previous 6-line value could shorten the vertical blanking at very low
+  refresh rates.
 
 ### Changed
 
 - `CtaVendorSpecificBlock::AmdFreeSync::max_refresh_hz` is now `Option<u16>`
   so version 3 blocks can express rates above 255 Hz.
+- `TimingFormula` gained the `CVTRB3` variant.
 
 ## [0.4.0] - 2026-12-09
 

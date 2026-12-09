@@ -723,6 +723,128 @@ pub struct DisplayIdFormulaTiming {
     pub stereo_3d: u8,
 }
 
+/// One DisplayID Type X formula-based timing entry (tag `0x2A`).
+///
+/// Entries are 6, 7, or 8 bytes; the block revision selects a common size for
+/// all entries. The optional bytes carry a 10-bit refresh rate and the CVT-RB3
+/// blanking adjustments. Formula values use the same numbering as
+/// [`DisplayIdFormulaTiming::formula`]: 1 = CVT-RB, 2 = CVT-RB2, 3 = CVT-RB3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdTypeXTiming {
+    /// Active horizontal pixels (16-bit stored value plus 1).
+    pub h_active: u32,
+    /// Active vertical lines (16-bit stored value plus 1).
+    pub v_active: u32,
+    /// Vertical refresh rate in Hz (up to 1024; wire stores rate - 1).
+    pub v_refresh_hz: u16,
+    /// Raw timing formula bits (byte 0 bits 2:0); 1..=3 are defined.
+    pub formula: u8,
+    /// `VR_HB` (byte 0 bit 4): 1000/1001 refresh for RB2, 160-pixel base
+    /// horizontal blanking for RB3.
+    pub vr_hb: bool,
+    /// Early vertical sync required (byte 0 bit 3; RB3 only).
+    pub early_vsync: bool,
+    /// YCbCr 4:2:0 support (byte 0 bit 7).
+    pub ycbcr420: bool,
+    /// Stereoscopic 3D mode (byte 0 bits 6:5).
+    pub stereo_3d: DisplayIdStereo3d,
+    /// Delta horizontal blanking units (byte 6 bits 4:2; RB3).
+    pub delta_h_blank: u8,
+    /// Additional vertical blanking units (byte 6 bits 7:5; RB3).
+    pub additional_v_blank: u8,
+    /// Use the 300 µs alternate minimum vertical blanking time (byte 7 bit 0).
+    pub alt_min_v_blank: bool,
+}
+
+impl DisplayIdTypeXTiming {
+    /// Whether the descriptor selects CVT-RB2's 1000/1001 video refresh rate.
+    #[must_use]
+    pub const fn ntsc_refresh(&self) -> bool {
+        self.formula == 2 && self.vr_hb
+    }
+
+    /// Horizontal blanking in pixels for CVT-RB3, including `VR_HB` and the
+    /// delta adjustment. Returns `None` for other formulas.
+    #[must_use]
+    pub fn rb3_h_blank(&self) -> Option<u16> {
+        if self.formula != 3 {
+            return None;
+        }
+        let base: u16 = if self.vr_hb { 160 } else { 80 };
+        let delta = u16::from(self.delta_h_blank);
+        let h_blank = if self.vr_hb && delta > 5 {
+            base.saturating_sub((delta - 5) * 8)
+        } else {
+            base + delta * 8
+        };
+        Some(h_blank.clamp(80, 200))
+    }
+
+    /// Minimum vertical blanking time in microseconds for CVT-RB3, including
+    /// the alternate base and additional blanking units. Returns `None` for
+    /// other formulas.
+    #[must_use]
+    pub fn rb3_min_v_blank_us(&self) -> Option<u16> {
+        if self.formula != 3 {
+            return None;
+        }
+        let base = if self.alt_min_v_blank { 300 } else { 460 };
+        let unit = if self.alt_min_v_blank { 20 } else { 35 };
+        Some(base + unit * u16::from(self.additional_v_blank))
+    }
+
+    /// Expand to a full detailed timing via the matching CVT formula.
+    ///
+    /// Returns `None` for reserved formulas, for flag combinations that the
+    /// CVT formulas do not define, and for refresh rates above 1000 Hz (the
+    /// [`crate::timing::compute_cvt`] cap).
+    #[must_use]
+    pub fn to_detailed_timing(&self) -> Option<crate::timing::DetailedTiming> {
+        let freq = f64::from(self.v_refresh_hz);
+        match self.formula {
+            1 => {
+                if self.vr_hb
+                    || self.early_vsync
+                    || self.delta_h_blank != 0
+                    || self.additional_v_blank != 0
+                {
+                    return None;
+                }
+                crate::timing::compute_cvt(
+                    self.h_active,
+                    self.v_active,
+                    freq,
+                    crate::timing::TimingFormula::CVTRB,
+                )
+            }
+            2 => {
+                if self.early_vsync || self.delta_h_blank != 0 || self.additional_v_blank != 0 {
+                    return None;
+                }
+                let multiplier = if self.vr_hb { 1000.0 / 1001.0 } else { 1.0 };
+                crate::timing::compute_cvt_scaled(
+                    self.h_active,
+                    self.v_active,
+                    freq,
+                    crate::timing::TimingFormula::CVTRB2,
+                    multiplier,
+                )
+            }
+            3 => crate::timing::compute_cvt_rb3(
+                self.h_active,
+                self.v_active,
+                freq,
+                crate::timing::CvtRb3Options {
+                    h_blank: self.rb3_h_blank()?,
+                    min_v_blank_us: self.rb3_min_v_blank_us()?,
+                    early_vsync: self.early_vsync,
+                },
+            ),
+            _ => None,
+        }
+    }
+}
+
 /// A DisplayID Type VIII enumerated timing code (part of tag 0x23).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayIdEnumeratedTiming {
@@ -778,6 +900,11 @@ pub enum DisplayIdDataBlockView {
     FormulaTiming {
         /// Formula-based timing descriptors in source order.
         timings: Vec<DisplayIdFormulaTiming>,
+    },
+    /// DisplayID Type X formula-based timings (Tag 0x2A).
+    TypeXTiming {
+        /// Formula-based timing descriptors in source order.
+        timings: Vec<DisplayIdTypeXTiming>,
     },
     /// DisplayID Type II compressed timings (Tag 0x04).
     Type2Timing {
@@ -1278,6 +1405,9 @@ impl DisplayIdDataBlock {
             0x24 => Ok(DisplayIdDataBlockView::FormulaTiming {
                 timings: decode_formula_timings(self)?,
             }),
+            0x2A => Ok(DisplayIdDataBlockView::TypeXTiming {
+                timings: decode_type_x_timings(self)?,
+            }),
             0x04 => Ok(DisplayIdDataBlockView::Type2Timing {
                 timings: decode_type2_timings(self)?,
             }),
@@ -1329,6 +1459,7 @@ impl DisplayIdDataBlockView {
             }
             Self::InterfaceFeatures { .. } => 0x26,
             Self::FormulaTiming { .. } => 0x24,
+            Self::TypeXTiming { .. } => 0x2A,
             Self::Type2Timing { .. } => 0x04,
             Self::Type3Timing { .. } => 0x05,
             Self::Type5Timing { .. } => 0x11,
@@ -1647,6 +1778,98 @@ impl DisplayIdDataBlockView {
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
+                    payload,
+                })
+            }
+            Self::TypeXTiming { timings } if tag == 0x2A => {
+                if timings.is_empty() {
+                    return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
+                        tag,
+                        length: 0,
+                        minimum: 6,
+                    });
+                }
+                let size = if timings.iter().any(|timing| timing.alt_min_v_blank) {
+                    8
+                } else if timings.iter().any(|timing| {
+                    timing.delta_h_blank != 0
+                        || timing.additional_v_blank != 0
+                        || timing.v_refresh_hz > 256
+                }) {
+                    7
+                } else {
+                    6
+                };
+                let mut payload = Vec::with_capacity(timings.len() * size);
+                for (index, timing) in timings.iter().enumerate() {
+                    let encode_field = |field: &'static str, value: u32, maximum: u32| {
+                        if !(1..=maximum).contains(&value) {
+                            return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                                tag,
+                                index,
+                                field,
+                                value,
+                                maximum,
+                            });
+                        }
+                        Ok(value - 1)
+                    };
+                    let h_active = encode_field("h_active", timing.h_active, 65_536)?;
+                    let v_active = encode_field("v_active", timing.v_active, 65_536)?;
+                    let refresh =
+                        encode_field("v_refresh_hz", u32::from(timing.v_refresh_hz), 1024)?;
+                    if timing.formula > 7 {
+                        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                            tag,
+                            index,
+                            field: "formula",
+                            value: u32::from(timing.formula),
+                            maximum: 7,
+                        });
+                    }
+                    if timing.delta_h_blank > 7 {
+                        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                            tag,
+                            index,
+                            field: "delta_h_blank",
+                            value: u32::from(timing.delta_h_blank),
+                            maximum: 7,
+                        });
+                    }
+                    if timing.additional_v_blank > 7 {
+                        return Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                            tag,
+                            index,
+                            field: "additional_v_blank",
+                            value: u32::from(timing.additional_v_blank),
+                            maximum: 7,
+                        });
+                    }
+                    payload.push(
+                        (u8::from(timing.ycbcr420) << 7)
+                            | (timing.stereo_3d.bits() << 5)
+                            | (u8::from(timing.vr_hb) << 4)
+                            | (u8::from(timing.early_vsync) << 3)
+                            | timing.formula,
+                    );
+                    payload.extend_from_slice(&(h_active as u16).to_le_bytes());
+                    payload.extend_from_slice(&(v_active as u16).to_le_bytes());
+                    payload.push((refresh & 0xFF) as u8);
+                    if size >= 7 {
+                        payload.push(
+                            (((refresh >> 8) & 0x03) as u8)
+                                | (timing.delta_h_blank << 2)
+                                | (timing.additional_v_blank << 5),
+                        );
+                    }
+                    if size >= 8 {
+                        payload.push(u8::from(timing.alt_min_v_blank));
+                    }
+                }
+                check_display_id_payload_length(payload.len())?;
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: ((size - 6) as u8) << 4,
                     payload,
                 })
             }
@@ -2654,6 +2877,53 @@ fn decode_formula_timings(
     Ok(timings)
 }
 
+fn decode_type_x_timings(
+    block: &DisplayIdDataBlock,
+) -> Result<Vec<DisplayIdTypeXTiming>, ExtensionError> {
+    let size = 6 + usize::from((block.revision & 0x70) >> 4);
+    if !(6..=8).contains(&size) {
+        return Err(ExtensionError::InvalidDisplayIdTypeXDescriptorSize { size: size as u8 });
+    }
+    if block.payload.is_empty() || !block.payload.len().is_multiple_of(size) {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: block.payload.len(),
+            minimum: size,
+            multiple: size,
+        });
+    }
+    let mut timings = Vec::with_capacity(block.payload.len() / size);
+    for bytes in block.payload.chunks_exact(size) {
+        let options = bytes[0];
+        let refresh_low = u16::from(bytes[5]);
+        let (v_refresh_hz, delta_h_blank, additional_v_blank, alt_min_v_blank) = if size >= 7 {
+            let extension = bytes[6];
+            (
+                1 + refresh_low + (u16::from(extension & 0x03) << 8),
+                (extension >> 2) & 0x07,
+                (extension >> 5) & 0x07,
+                size >= 8 && bytes[7] & 0x01 != 0,
+            )
+        } else {
+            (1 + refresh_low, 0, 0, false)
+        };
+        timings.push(DisplayIdTypeXTiming {
+            h_active: u32::from(u16::from_le_bytes([bytes[1], bytes[2]])) + 1,
+            v_active: u32::from(u16::from_le_bytes([bytes[3], bytes[4]])) + 1,
+            v_refresh_hz,
+            formula: options & 0x07,
+            vr_hb: options & 0x10 != 0,
+            early_vsync: options & 0x08 != 0,
+            ycbcr420: options & 0x80 != 0,
+            stereo_3d: DisplayIdStereo3d::from_bits((options >> 5) & 0x03),
+            delta_h_blank,
+            additional_v_blank,
+            alt_min_v_blank,
+        });
+    }
+    Ok(timings)
+}
+
 fn decode_enumerated_timing_codes(block: &DisplayIdDataBlock) -> Result<Vec<u16>, ExtensionError> {
     let two_byte = block.revision & 0x08 != 0;
     let bytes = &block.payload;
@@ -2733,6 +3003,11 @@ pub enum ExtensionError {
         offset: usize,
         /// Header bytes available before the section checksum.
         available: usize,
+    },
+    /// A DisplayID Type X block declares an unsupported descriptor size.
+    InvalidDisplayIdTypeXDescriptorSize {
+        /// Descriptor size in bytes derived from the block revision.
+        size: u8,
     },
     /// A CTA data-block header declares bytes beyond the data-block collection.
     TruncatedDataBlock {
@@ -2872,6 +3147,10 @@ impl std::fmt::Display for ExtensionError {
             Self::TruncatedDisplayIdDataBlockHeader { offset, available } => write!(
                 f,
                 "DisplayID data-block header at offset {offset} has only {available} bytes"
+            ),
+            Self::InvalidDisplayIdTypeXDescriptorSize { size } => write!(
+                f,
+                "DisplayID Type X descriptor size {size} is outside 6..=8 bytes"
             ),
             Self::InvalidDisplayIdDynamicRange { tag, reason } => write!(
                 f,
@@ -3414,6 +3693,24 @@ impl EdidBlock {
         Ok(timings)
     }
 
+    /// Read all Type X formula-based timings from DisplayID extension blocks.
+    pub fn display_id_type_x_timings(&self) -> Result<Vec<DisplayIdTypeXTiming>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut timings = Vec::new();
+        for block in blocks {
+            if !matches!(block.tag, 0x2A) {
+                continue;
+            }
+            if let DisplayIdDataBlockView::TypeXTiming {
+                timings: block_timings,
+            } = block.view()?
+            {
+                timings.extend(block_timings);
+            }
+        }
+        Ok(timings)
+    }
+
     /// Read the CTA-861 data-block collection without modifying the block.
     pub fn cta_data_blocks(&self) -> Result<Vec<CtaDataBlock>, ExtensionError> {
         if self.raw[0] != 0x02 {
@@ -3702,7 +3999,8 @@ mod tests {
         DisplayIdDataBlockView, DisplayIdDetailedTiming, DisplayIdDisplayParameters,
         DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
         DisplayIdInterfaceFeatures, DisplayIdProductIdentification, DisplayIdStereo3d,
-        DisplayIdTiledDisplayTopology, ExtensionError, ExtensionKind, ExtensionWriteError,
+        DisplayIdTiledDisplayTopology, DisplayIdTypeXTiming, ExtensionError, ExtensionKind,
+        ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -4515,6 +4813,164 @@ mod tests {
         assert!(matches!(
             bad_formula.to_data_block_with_tag(0x24),
             Err(ExtensionWriteError::InvalidDisplayIdTimingField { .. })
+        ));
+    }
+
+    #[test]
+    fn display_id_type_x_roundtrip_queries_and_timing_expansion() {
+        // Same payload as the SAME035 real-hardware fixture: three CVT-RB
+        // descriptors at 240 Hz.
+        let payload = vec![
+            0x01, 0xff, 0x0e, 0x6f, 0x08, 0xef, //
+            0x01, 0xff, 0x09, 0x9f, 0x05, 0xef, //
+            0x01, 0x7f, 0x07, 0x37, 0x04, 0xef,
+        ];
+        let block = DisplayIdDataBlock {
+            tag: 0x2A,
+            revision: 0,
+            payload,
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::TypeXTiming { timings } = &view else {
+            panic!("expected TypeXTiming view");
+        };
+        assert_eq!(timings.len(), 3);
+        assert_eq!(
+            (
+                timings[0].h_active,
+                timings[0].v_active,
+                timings[0].v_refresh_hz
+            ),
+            (3840, 2160, 240)
+        );
+        assert_eq!(timings[0].formula, 1);
+        assert!(!timings[0].ntsc_refresh());
+        let clocks: Vec<u32> = timings
+            .iter()
+            .map(|timing| timing.to_detailed_timing().unwrap().pixel_clock_khz)
+            .collect();
+        assert_eq!(clocks, [2_331_750, 1_056_750, 606_500]);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // 8-byte RB3 entry: early vsync, delta hblank 7, 7x20 µs extra vblank
+        // over the 300 µs alternate base.
+        let rb3_block = DisplayIdDataBlock {
+            tag: 0x2A,
+            revision: 0x20,
+            payload: vec![0x1b, 0xff, 0x0e, 0x6f, 0x08, 0xef, 0xfc, 0x01],
+        };
+        let DisplayIdDataBlockView::TypeXTiming { timings } = rb3_block.view().unwrap() else {
+            panic!("expected TypeXTiming view");
+        };
+        let timing = timings[0];
+        assert_eq!(timing.rb3_h_blank(), Some(144));
+        assert_eq!(timing.rb3_min_v_blank_us(), Some(440));
+        let detailed = timing.to_detailed_timing().unwrap();
+        assert_eq!(
+            (detailed.h_front, detailed.h_sync, detailed.h_back),
+            (8, 32, 104)
+        );
+        assert_eq!(
+            (detailed.v_front, detailed.v_sync, detailed.v_back),
+            (120, 8, 128)
+        );
+        assert_eq!(detailed.pixel_clock_khz, 2_310_083);
+        assert_eq!(
+            rb3_block.view().unwrap().to_data_block().unwrap(),
+            rb3_block
+        );
+
+        // CVT-RB2 with the 1000/1001 video refresh variant.
+        let rb2_block = DisplayIdDataBlock {
+            tag: 0x2A,
+            revision: 0,
+            payload: vec![0x12, 0xff, 0x0e, 0x6f, 0x08, 0xef],
+        };
+        let DisplayIdDataBlockView::TypeXTiming { timings } = rb2_block.view().unwrap() else {
+            panic!("expected TypeXTiming view");
+        };
+        let timing = timings[0];
+        assert!(timing.ntsc_refresh());
+        let detailed = timing.to_detailed_timing().unwrap();
+        assert_eq!(detailed.pixel_clock_khz, 2_282_920);
+        assert!((detailed.v_rate - 240.0 * 1000.0 / 1001.0).abs() < 1e-9);
+        assert_eq!(
+            rb2_block.view().unwrap().to_data_block().unwrap(),
+            rb2_block
+        );
+
+        // A refresh above 256 Hz needs the 7-byte form.
+        let high_refresh = DisplayIdDataBlock {
+            tag: 0x2A,
+            revision: 0x10,
+            payload: vec![0x03, 0x7f, 0x07, 0x37, 0x04, 0x2b, 0x01],
+        };
+        let DisplayIdDataBlockView::TypeXTiming { timings } = high_refresh.view().unwrap() else {
+            panic!("expected TypeXTiming view");
+        };
+        assert_eq!(timings[0].v_refresh_hz, 300);
+        assert_eq!(
+            high_refresh.view().unwrap().to_data_block().unwrap(),
+            high_refresh
+        );
+
+        let edid_block =
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
+                .unwrap();
+        assert_eq!(edid_block.display_id_type_x_timings().unwrap().len(), 3);
+
+        // Reserved formulas and formula-specific flag mismatches do not expand.
+        let mut invalid = timing;
+        invalid.formula = 1;
+        assert!(invalid.to_detailed_timing().is_none());
+        invalid.formula = 0;
+        assert!(invalid.to_detailed_timing().is_none());
+
+        // Malformed descriptor size and non-multiple payloads are rejected.
+        let bad_size = DisplayIdDataBlock {
+            tag: 0x2A,
+            revision: 0x30,
+            payload: vec![0; 6],
+        };
+        assert!(matches!(
+            bad_size.view(),
+            Err(ExtensionError::InvalidDisplayIdTypeXDescriptorSize { size: 9 })
+        ));
+        let bad_length = DisplayIdDataBlock {
+            tag: 0x2A,
+            revision: 0,
+            payload: vec![0; 7],
+        };
+        assert!(matches!(
+            bad_length.view(),
+            Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                minimum: 6,
+                multiple: 6,
+                ..
+            })
+        ));
+
+        let bad_active = DisplayIdDataBlockView::TypeXTiming {
+            timings: vec![DisplayIdTypeXTiming {
+                h_active: 0,
+                v_active: 1080,
+                v_refresh_hz: 60,
+                formula: 1,
+                vr_hb: false,
+                early_vsync: false,
+                ycbcr420: false,
+                stereo_3d: DisplayIdStereo3d::Mono,
+                delta_h_blank: 0,
+                additional_v_blank: 0,
+                alt_min_v_blank: false,
+            }],
+        };
+        assert!(matches!(
+            bad_active.to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdTimingField {
+                field: "h_active",
+                ..
+            })
         ));
     }
 

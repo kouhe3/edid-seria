@@ -9,7 +9,8 @@
 use std::path::PathBuf;
 
 use edid_seria::{
-    DisplayTiming, Edid, EdidError, serialize_resolutions, serialize_resolutions_checked,
+    DisplayIdDataBlockView, DisplayTiming, Edid, EdidError, serialize_resolutions,
+    serialize_resolutions_checked,
 };
 
 struct Case {
@@ -83,7 +84,7 @@ const CORPUS: &[Case] = &[
         extension_blocks: 2,
         display_id_tags: &[0x2A],
         resolutions: &[(3840, 2160), (2560, 1440), (1920, 1080)],
-        timings: 4,
+        timings: 7,
         vrr_ranges: &[(48, 240)],
         eeodb: None,
     },
@@ -140,6 +141,7 @@ fn real_hardware_corpus_parses_roundtrips_and_matches_capabilities() {
                 DisplayTiming::DisplayIdDetailed(timing) => {
                     Some((timing.h_active, timing.v_active))
                 }
+                DisplayTiming::TypeX(timing) => Some((timing.h_active, timing.v_active)),
                 _ => None,
             })
             .collect();
@@ -206,6 +208,43 @@ fn real_hardware_corpus_derivatives_fail_deterministically() {
             case.file
         );
     }
+}
+
+#[test]
+fn same035_type_x_timings_expand_through_cvt_rb() {
+    let edid = Edid::from_bytes(&load("linuxhw-same035-ba65699a0a35.bin")).unwrap();
+    let mut found = false;
+    for extension in &edid.extensions {
+        let Ok(blocks) = extension.display_id_data_blocks() else {
+            continue;
+        };
+        for block in blocks {
+            let DisplayIdDataBlockView::TypeXTiming { timings } = block.view().unwrap() else {
+                continue;
+            };
+            found = true;
+            assert_eq!(timings.len(), 3);
+            assert!(
+                timings
+                    .iter()
+                    .all(|timing| timing.formula == 1 && timing.v_refresh_hz == 240)
+            );
+            let clocks: Vec<u32> = timings
+                .iter()
+                .map(|timing| timing.to_detailed_timing().unwrap().pixel_clock_khz)
+                .collect();
+            assert_eq!(clocks, [2_331_750, 1_056_750, 606_500]);
+        }
+    }
+    assert!(found, "fixture has no Type X timing block");
+
+    let type_x = edid
+        .display_capabilities()
+        .timings
+        .into_iter()
+        .filter(|timing| matches!(timing.timing, DisplayTiming::TypeX(_)))
+        .count();
+    assert_eq!(type_x, 3);
 }
 
 #[test]

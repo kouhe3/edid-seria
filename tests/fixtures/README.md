@@ -14,7 +14,7 @@ hardware rather than hand-built samples.
 | `linuxhw-rht1234-231597bdcc8a.bin` | `RHT1234` | [`Digital/Others/RHT1234/231597BDCC8A`](https://github.com/linuxhw/EDID/blob/master/Digital/Others/RHT1234/231597BDCC8A). Base EDID + CTA-861 + DisplayID 1.3 Type I detailed timing (3840x2160). |
 | `linuxhw-lgd07ab-850201125827.bin` | LG Display `LGD07AB` panel | [`Digital/LG Display/LGD07AB/850201125827`](https://github.com/linuxhw/EDID/blob/master/Digital/LG%20Display/LGD07AB/850201125827). Base EDID + DisplayID 2.0 with Product Identification (`0x20`) and two Type VII detailed timings (`0x22`, 2880x1920). |
 | `linuxhw-vsp0ace-bbd85289d441.bin` | `VSP0ACE` | [`Digital/VSP/VSP0ACE/BBD85289D441`](https://github.com/linuxhw/EDID/blob/master/Digital/VSP/VSP0ACE/BBD85289D441). Base EDID + CTA-861 + DisplayID 1.2 with Type I and an unmodeled VESA DMT timing list (`0x07`); VRR 48-165 Hz. |
-| `linuxhw-same035-ba65699a0a35.bin` | Samsung `SAME035` | [`Digital/Samsung/SAME035/BA65699A0A35`](https://github.com/linuxhw/EDID/blob/master/Digital/Samsung/SAME035/BA65699A0A35). Base EDID + CTA-861 + DisplayID 2.0 Type X timing block (`0x2A`), which is preserved raw because CVT-RB3 computation is not implemented yet; VRR 48-240 Hz. |
+| `linuxhw-same035-ba65699a0a35.bin` | Samsung `SAME035` | [`Digital/Samsung/SAME035/BA65699A0A35`](https://github.com/linuxhw/EDID/blob/master/Digital/Samsung/SAME035/BA65699A0A35). Base EDID + CTA-861 + DisplayID 2.0 Type X timing block (`0x2A`) with three 240 Hz CVT-RB descriptors; the typed view decodes and expands them. VRR 48-240 Hz. |
 
 The linuxhw samples come from the [linuxhw/EDID](https://github.com/linuxhw/EDID)
 repository, which publishes decoded EDIDs collected by `hw-probe`. That

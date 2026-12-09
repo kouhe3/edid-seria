@@ -997,7 +997,7 @@ pub fn all_presets() -> &'static [DetailedTiming] {
 /// CVT 1.1 constants
 const CLOCK_STEP_V1: f64 = 0.250;
 const CELL_GRAN_V1: f64 = 8.0;
-const MIN_V_BPORCH_V1: f64 = 6.0;
+const MIN_V_BPORCH_V1: f64 = 7.0;
 const MIN_V_PORCH: f64 = 3.0;
 const H_SYNC_PER: f64 = 8.0;
 const M: f64 = 600.0;
@@ -1007,7 +1007,7 @@ const J: f64 = 20.0;
 const MIN_VSYNC_BP: f64 = 550.0; // µs
 
 // CVT 1.1 Reduced Blanking
-const RB_MIN_V_BPORCH: f64 = 6.0;
+const RB_MIN_V_BPORCH: f64 = 7.0;
 const RB_MIN_V_BLANK: f64 = 460.0; // µs
 const RB_H_SYNC: u32 = 32;
 const RB_V1_H_BLANK: f64 = 160.0;
@@ -1021,6 +1021,10 @@ const RB_V2_V_FPORCH: f64 = 1.0;
 const RB_V2_H_BLANK: f64 = 80.0;
 const RB_V2_V_SYNC: f64 = 8.0;
 
+// CVT 1.2 reduced blanking v3 (RB3) defaults
+const RB_V3_H_BLANK: u16 = 80;
+const RB_V3_MIN_V_BLANK_US: u16 = 460;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 /// Which CVT variant to use for timing computation.
 pub enum TimingFormula {
@@ -1032,12 +1036,65 @@ pub enum TimingFormula {
     CVTRB,
     /// CVT 1.2 with reduced blanking v2 (recommended for PC monitors).
     CVTRB2,
+    /// CVT 1.2 with reduced blanking v3 (DisplayID Type X, formula 3).
+    CVTRB3,
+}
+
+/// Optional parameters for CVT-RB3 timing computation.
+///
+/// The defaults reproduce the base RB3 mode: 80-pixel horizontal blanking,
+/// a 460 µs minimum vertical blanking time, and a centred vertical sync.
+/// Values outside the per-field ranges are clamped the same way as
+/// `edid-decode`'s CVT calculator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CvtRb3Options {
+    /// Horizontal blanking in pixels; rounded down to a multiple of 8 and
+    /// clamped to 80..=200.
+    pub h_blank: u16,
+    /// Minimum vertical blanking time in microseconds; clamped to 300..=440
+    /// or 460..=920.
+    pub min_v_blank_us: u16,
+    /// Place the vertical sync pulse as early as possible.
+    pub early_vsync: bool,
+}
+
+impl Default for CvtRb3Options {
+    fn default() -> Self {
+        Self {
+            h_blank: RB_V3_H_BLANK,
+            min_v_blank_us: RB_V3_MIN_V_BLANK_US,
+            early_vsync: false,
+        }
+    }
+}
+
+impl CvtRb3Options {
+    /// Apply the CVT-RB3 clamp rules.
+    fn normalized(self) -> Self {
+        let h_blank = (self.h_blank & !0x7).clamp(80, 200);
+        let min_v_blank_us = if self.min_v_blank_us < 300 {
+            300
+        } else if self.min_v_blank_us > 440 && self.min_v_blank_us < 460 {
+            460
+        } else if self.min_v_blank_us > 920 {
+            920
+        } else {
+            self.min_v_blank_us
+        };
+        Self {
+            h_blank,
+            min_v_blank_us,
+            early_vsync: self.early_vsync,
+        }
+    }
 }
 
 /// Compute timing via the CVT formula.
 ///
 /// Returns `None` if the requested parameters are out of range
 /// (`freq` must be in (0, 1000] Hz, or the formula degenerates).
+/// [`TimingFormula::CVTRB3`] uses [`CvtRb3Options::default`]; use
+/// [`compute_cvt_rb3`] to supply custom RB3 parameters.
 #[must_use]
 pub fn compute_cvt(
     h_pixels: u32,
@@ -1045,7 +1102,59 @@ pub fn compute_cvt(
     freq: f64,
     formula: TimingFormula,
 ) -> Option<DetailedTiming> {
-    if h_pixels == 0 || v_lines == 0 || !freq.is_finite() || freq <= 0.0 || freq > 1000.0 {
+    compute_cvt_impl(h_pixels, v_lines, freq, formula, None, 1.0)
+}
+
+/// Compute a CVT-RB3 timing with explicit blanking options.
+///
+/// Returns `None` under the same conditions as [`compute_cvt`].
+#[must_use]
+pub fn compute_cvt_rb3(
+    h_pixels: u32,
+    v_lines: u32,
+    freq: f64,
+    options: CvtRb3Options,
+) -> Option<DetailedTiming> {
+    compute_cvt_impl(
+        h_pixels,
+        v_lines,
+        freq,
+        TimingFormula::CVTRB3,
+        Some(options),
+        1.0,
+    )
+}
+
+/// Compute a reduced-blanking timing with an alternate refresh multiplier.
+///
+/// Used by DisplayID Type X CVT-RB2 descriptors whose `VR_HB` bit selects the
+/// 1000/1001 video refresh variant.
+pub(crate) fn compute_cvt_scaled(
+    h_pixels: u32,
+    v_lines: u32,
+    freq: f64,
+    formula: TimingFormula,
+    refresh_multiplier: f64,
+) -> Option<DetailedTiming> {
+    compute_cvt_impl(h_pixels, v_lines, freq, formula, None, refresh_multiplier)
+}
+
+fn compute_cvt_impl(
+    h_pixels: u32,
+    v_lines: u32,
+    freq: f64,
+    formula: TimingFormula,
+    rb3_options: Option<CvtRb3Options>,
+    refresh_multiplier: f64,
+) -> Option<DetailedTiming> {
+    if h_pixels == 0
+        || v_lines == 0
+        || !freq.is_finite()
+        || freq <= 0.0
+        || freq > 1000.0
+        || !refresh_multiplier.is_finite()
+        || refresh_multiplier <= 0.0
+    {
         return None;
     }
     let reduced = match formula {
@@ -1053,127 +1162,126 @@ pub fn compute_cvt(
         TimingFormula::CVT => 0,
         TimingFormula::CVTRB => 1,
         TimingFormula::CVTRB2 => 2,
+        TimingFormula::CVTRB3 => 3,
     };
-    let (clock_step, cell_gran, min_v_bporch, rb_v_fporch, rb_h_blank, v_sync_fixed) =
-        if reduced == 2 {
-            (
-                CLOCK_STEP_V2,
-                CELL_GRAN_V2,
-                MIN_V_BPORCH_V2,
-                RB_V2_V_FPORCH,
-                RB_V2_H_BLANK,
-                true,
-            )
-        } else {
-            (
-                CLOCK_STEP_V1,
-                CELL_GRAN_V1,
-                MIN_V_BPORCH_V1,
-                RB_V1_V_FPORCH,
-                RB_V1_H_BLANK,
-                false,
-            )
-        };
+    let rb3 = if reduced == 3 {
+        Some(rb3_options.unwrap_or_default().normalized())
+    } else {
+        None
+    };
+    let cell_gran = if reduced == 2 {
+        CELL_GRAN_V2
+    } else {
+        CELL_GRAN_V1
+    };
+    let clock_step = if reduced >= 2 {
+        CLOCK_STEP_V2
+    } else {
+        CLOCK_STEP_V1
+    };
 
-    let v_field_rate_rqd = freq;
     let h_pixels_rnd = (h_pixels as f64 / cell_gran).floor() * cell_gran;
 
-    // Determine aspect ratio → vsync lines (per CVT table)
-    let v_sync = if v_sync_fixed {
+    // Determine aspect ratio → vsync lines (per CVT table); RB2/RB3 fix it at 8.
+    let v_sync = if reduced >= 2 {
         RB_V2_V_SYNC
     } else {
         vsync_lines(h_pixels_rnd as u32, v_lines, cell_gran)
     };
-    let v_sync_rnd = v_sync;
-
-    // Margins (disabled for CRU use case)
-    let left_margin = 0.0;
-    let right_margin = 0.0;
-    let total_active_pixels = h_pixels_rnd + left_margin + right_margin;
-
     let v_lines_rnd = v_lines as f64;
-    let top_margin = 0.0;
-    let bot_margin = 0.0;
+    let total_active_pixels = h_pixels_rnd;
 
-    let (h_blank, total_v_lines, total_pixels, act_pixel_freq, _h_period_est, v_front_porch) =
-        if reduced != 0 {
-            let h_blank = rb_h_blank;
-            let h_period_est = (1_000_000.0 / v_field_rate_rqd - RB_MIN_V_BLANK)
-                / (v_lines_rnd + top_margin + bot_margin);
-            let vbi_lines = (RB_MIN_V_BLANK / h_period_est).floor() + 1.0;
-            let rb_min_vbi = rb_v_fporch + v_sync_rnd + RB_MIN_V_BPORCH;
-            let act_vbi_lines = if vbi_lines < rb_min_vbi {
-                rb_min_vbi
-            } else {
-                vbi_lines
-            };
-            let total_v_lines = act_vbi_lines + v_lines_rnd + top_margin + bot_margin;
-            let total_pixels = total_active_pixels + rb_h_blank;
+    let (h_blank, v_front, v_back, act_pixel_freq, h_sync) = if reduced == 0 {
+        // --- normal blanking (CVT 1.1) ---
+        let h_period_est =
+            ((1.0 / freq) - MIN_VSYNC_BP / 1_000_000.0) / (v_lines_rnd + MIN_V_PORCH) * 1_000_000.0;
+        let mut v_sync_bp = (MIN_VSYNC_BP / h_period_est).floor() + 1.0;
+        if v_sync_bp < v_sync + MIN_V_BPORCH_V1 {
+            v_sync_bp = v_sync + MIN_V_BPORCH_V1;
+        }
+        let v_front = MIN_V_PORCH;
+        let v_back = v_sync_bp - v_sync;
+        let c_prime = ((C - J) * K / 256.0) + J;
+        let m_prime = M * K / 256.0;
+        let ideal_duty = c_prime - m_prime * h_period_est / 1000.0;
+        let cur_duty = if ideal_duty < 20.0 { 20.0 } else { ideal_duty };
+        let h_blank = (total_active_pixels * cur_duty / (100.0 - cur_duty) / (2.0 * cell_gran))
+            .floor()
+            * (2.0 * cell_gran);
+        let total_pixels = total_active_pixels + h_blank;
 
-            let mut act_pixel_freq = v_field_rate_rqd * total_v_lines * total_pixels / 1_000_000.0;
-            act_pixel_freq = clock_step * (act_pixel_freq / clock_step).floor();
+        let mut act_pixel_freq = total_pixels / h_period_est;
+        act_pixel_freq = clock_step * (act_pixel_freq / clock_step).floor();
+        let h_sync = (H_SYNC_PER / 100.0 * total_pixels / cell_gran).floor() * cell_gran;
 
-            let v_front = if reduced == 2 {
-                act_vbi_lines - RB_MIN_V_BPORCH - v_sync_rnd
-            } else {
-                RB_V1_V_FPORCH
-            };
-
-            (
-                h_blank,
-                total_v_lines,
-                total_pixels,
-                act_pixel_freq,
-                h_period_est,
-                v_front,
-            )
+        (h_blank, v_front, v_back, act_pixel_freq, h_sync)
+    } else {
+        // --- reduced blanking (CVT-RB / RB2 / RB3) ---
+        let h_blank = match reduced {
+            1 => RB_V1_H_BLANK,
+            2 => RB_V2_H_BLANK,
+            3 => rb3.map_or(f64::from(RB_V3_H_BLANK), |options| {
+                f64::from(options.h_blank)
+            }),
+            _ => unreachable!(),
+        };
+        let rb_min_v_blank =
+            rb3.map_or(RB_MIN_V_BLANK, |options| f64::from(options.min_v_blank_us));
+        let rb_v_fporch = if reduced >= 2 {
+            RB_V2_V_FPORCH
         } else {
-            // --- normal blanking (CVT 1.1) ---
-            let h_period_est = ((1.0 / v_field_rate_rqd) - MIN_VSYNC_BP / 1_000_000.0)
-                / (v_lines_rnd + 2.0 * top_margin + MIN_V_PORCH)
-                * 1_000_000.0;
-            let v_sync_bp = (MIN_VSYNC_BP / h_period_est).floor() + 1.0;
-            let v_sync_bp = if v_sync_bp < v_sync + min_v_bporch {
-                v_sync + min_v_bporch
-            } else {
-                v_sync_bp
-            };
-            let total_v_lines = v_lines_rnd + top_margin + bot_margin + v_sync_bp + MIN_V_PORCH;
-
-            let c_prime = ((C - J) * K / 256.0) + J;
-            let m_prime = M * K / 256.0;
-            let ideal_duty = c_prime - m_prime * h_period_est / 1000.0;
-            let cur_duty = if ideal_duty < 20.0 { 20.0 } else { ideal_duty };
-            let h_blank = (total_active_pixels * cur_duty / (100.0 - cur_duty) / (2.0 * cell_gran))
-                .floor()
-                * (2.0 * cell_gran);
-            let total_pixels = total_active_pixels + h_blank;
-
-            let mut act_pixel_freq = total_pixels / h_period_est;
-            act_pixel_freq = clock_step * (act_pixel_freq / clock_step).floor();
-
-            (
-                h_blank,
-                total_v_lines,
-                total_pixels,
-                act_pixel_freq,
-                h_period_est,
-                MIN_V_PORCH,
-            )
+            RB_V1_V_FPORCH
+        };
+        let rb_min_v_bporch = if reduced >= 2 {
+            MIN_V_BPORCH_V2
+        } else {
+            RB_MIN_V_BPORCH
+        };
+        let h_period_est = (1_000_000.0 / freq - rb_min_v_blank) / v_lines_rnd;
+        if h_period_est <= 0.0 {
+            return None;
+        }
+        let vbi_lines = (rb_min_v_blank / h_period_est).floor() + 1.0;
+        let rb_min_vbi = rb_v_fporch + v_sync + rb_min_v_bporch;
+        let v_blank = if vbi_lines < rb_min_vbi {
+            rb_min_vbi
+        } else {
+            vbi_lines
+        };
+        let mut rb_v_bporch = rb_min_v_bporch;
+        if reduced == 3 && rb3.is_some_and(|options| options.early_vsync) {
+            rb_v_bporch = (vbi_lines / 2.0).floor();
+            if v_blank - rb_v_bporch - v_sync < rb_v_fporch {
+                rb_v_bporch = v_blank - v_sync - rb_v_fporch;
+            }
+        }
+        let v_sync_bp = if reduced == 1 {
+            v_blank - rb_v_fporch
+        } else {
+            v_sync + rb_v_bporch
+        };
+        let v_back = v_sync_bp - v_sync;
+        let v_front = v_blank - v_back - v_sync;
+        let total_v_lines = v_blank + v_lines_rnd;
+        let total_pixels = total_active_pixels + h_blank;
+        let mut act_pixel_freq =
+            freq * total_v_lines * total_pixels * refresh_multiplier / 1_000_000.0;
+        act_pixel_freq = if reduced == 3 {
+            clock_step * (act_pixel_freq / clock_step).ceil()
+        } else {
+            clock_step * (act_pixel_freq / clock_step).floor()
         };
 
-    // H-sync rounding
-    let h_sync_rnd = if reduced != 0 {
-        RB_H_SYNC as f64
-    } else {
-        (H_SYNC_PER / 100.0 * total_pixels / cell_gran).floor() * cell_gran
+        (h_blank, v_front, v_back, act_pixel_freq, RB_H_SYNC as f64)
     };
 
-    let h_back_porch = h_blank / 2.0;
-    let h_front_porch = h_blank - h_back_porch - h_sync_rnd;
-
-    let v_back_porch =
-        total_v_lines - v_lines_rnd - v_front_porch - v_sync_rnd - top_margin - bot_margin;
+    // RB2/RB3 use an 8-pixel front porch; CVT and RB1 split blanking evenly.
+    let h_front = if reduced >= 2 {
+        8.0
+    } else {
+        h_blank / 2.0 - h_sync
+    };
+    let h_back = h_blank - h_front - h_sync;
 
     // Polarity: CVT = -H/+V, reduced blanking = +H/-V
     let h_pol = reduced != 0;
@@ -1182,18 +1290,18 @@ pub fn compute_cvt(
     Some(DetailedTiming {
         h_active: h_pixels_rnd as u32,
         v_active: v_lines,
-        h_front: h_front_porch as u32,
-        h_sync: h_sync_rnd as u32,
-        h_back: h_back_porch as u32,
-        v_front: v_front_porch as u32,
-        v_sync: v_sync_rnd as u32,
-        v_back: v_back_porch as u32,
+        h_front: h_front as u32,
+        h_sync: h_sync as u32,
+        h_back: h_back as u32,
+        v_front: v_front as u32,
+        v_sync: v_sync as u32,
+        v_back: v_back as u32,
         h_border: 0,
         v_border: 0,
-        pixel_clock_khz: (act_pixel_freq * 1000.0) as u32,
+        pixel_clock_khz: (act_pixel_freq * 1000.0).round() as u32,
         h_pol,
         v_pol,
-        v_rate: freq,
+        v_rate: freq * refresh_multiplier,
     })
 }
 
@@ -1313,6 +1421,122 @@ mod tests {
         assert!(t.h_pol);
         assert!(!t.v_pol);
         assert!((t.v_rate - 144.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn cvt_3840x2160_240_rb3_defaults() {
+        let t = compute_cvt(3840, 2160, 240.0, TimingFormula::CVTRB3).unwrap();
+        assert_eq!((t.h_front, t.h_sync, t.h_back), (8, 32, 40));
+        assert_eq!((t.v_front, t.v_sync, t.v_back), (255, 8, 6));
+        assert_eq!(t.pixel_clock_khz, 2_285_204);
+        assert!(t.h_pol);
+        assert!(!t.v_pol);
+        assert_eq!(
+            compute_cvt_rb3(3840, 2160, 240.0, CvtRb3Options::default()),
+            Some(t)
+        );
+    }
+
+    #[test]
+    fn cvt_rb3_early_vsync_and_blanking_options() {
+        let early = compute_cvt_rb3(
+            1920,
+            1080,
+            240.0,
+            CvtRb3Options {
+                early_vsync: true,
+                ..CvtRb3Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((early.v_front, early.v_sync, early.v_back), (60, 8, 67));
+        assert_eq!(early.pixel_clock_khz, 583_200);
+
+        let wide_blank = compute_cvt_rb3(
+            3840,
+            2160,
+            240.0,
+            CvtRb3Options {
+                h_blank: 144,
+                min_v_blank_us: 440,
+                early_vsync: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (wide_blank.h_front, wide_blank.h_sync, wide_blank.h_back),
+            (8, 32, 104)
+        );
+        assert_eq!(
+            (wide_blank.v_front, wide_blank.v_sync, wide_blank.v_back),
+            (120, 8, 128)
+        );
+        assert_eq!(wide_blank.pixel_clock_khz, 2_310_083);
+
+        let extra_blank = compute_cvt_rb3(
+            3840,
+            2160,
+            240.0,
+            CvtRb3Options {
+                min_v_blank_us: 320,
+                ..CvtRb3Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (extra_blank.v_front, extra_blank.v_sync, extra_blank.v_back),
+            (166, 8, 6)
+        );
+        assert_eq!(extra_blank.pixel_clock_khz, 2_201_472);
+    }
+
+    #[test]
+    fn cvt_rb3_clamps_options() {
+        let clamped = compute_cvt_rb3(
+            3840,
+            2160,
+            240.0,
+            CvtRb3Options {
+                h_blank: 0,
+                min_v_blank_us: 1000,
+                early_vsync: false,
+            },
+        )
+        .unwrap();
+        let explicit = compute_cvt_rb3(
+            3840,
+            2160,
+            240.0,
+            CvtRb3Options {
+                h_blank: 80,
+                min_v_blank_us: 920,
+                early_vsync: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(clamped, explicit);
+
+        let rounded = compute_cvt_rb3(
+            1920,
+            1080,
+            240.0,
+            CvtRb3Options {
+                h_blank: 91,
+                ..CvtRb3Options::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rounded.h_total() - rounded.h_active, 88);
+    }
+
+    #[test]
+    fn cvt_reduced_and_normal_minimum_back_porch() {
+        // The 550 µs sync/back-porch floor and CVT-RB minimum vblank only
+        // matter at very low refresh rates, where the clamp determines the total.
+        let rb = compute_cvt(1920, 1080, 1.0, TimingFormula::CVTRB).unwrap();
+        assert_eq!(rb.v_front + rb.v_sync + rb.v_back, 15);
+        let normal = compute_cvt(1920, 1080, 1.0, TimingFormula::CVT).unwrap();
+        assert_eq!(normal.v_back, 7);
     }
 
     #[test]
