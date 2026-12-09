@@ -8,12 +8,15 @@
 
 use std::path::PathBuf;
 
-use edid_seria::{Edid, EdidError};
+use edid_seria::{
+    DisplayTiming, Edid, EdidError, serialize_resolutions, serialize_resolutions_checked,
+};
 
 struct Case {
     file: &'static str,
     extension_blocks: usize,
     display_id_tags: &'static [u8],
+    resolutions: &'static [(u32, u32)],
     timings: usize,
     vrr_ranges: &'static [(u16, u16)],
     /// HDMI Forum EEODB count, when the base count is the legacy override form.
@@ -25,6 +28,7 @@ const CORPUS: &[Case] = &[
         file: "local-boe-boe0a2d.bin",
         extension_blocks: 1,
         display_id_tags: &[0x03],
+        resolutions: &[(2560, 1440)],
         timings: 3,
         vrr_ranges: &[],
         eeodb: None,
@@ -33,6 +37,7 @@ const CORPUS: &[Case] = &[
         file: "linuxhw-mi-xmi27b4-47e309ecf78b.bin",
         extension_blocks: 2,
         display_id_tags: &[],
+        resolutions: &[(3840, 2160), (2560, 1440), (1920, 1080)],
         timings: 4,
         vrr_ranges: &[(48, 160), (48, 160)],
         eeodb: Some(2),
@@ -41,6 +46,7 @@ const CORPUS: &[Case] = &[
         file: "linuxhw-boe-boe0c67-bb0bd7a62b1e.bin",
         extension_blocks: 1,
         display_id_tags: &[0x25, 0x81],
+        resolutions: &[(1920, 1200)],
         timings: 2,
         vrr_ranges: &[(40, 60)],
         eeodb: None,
@@ -49,6 +55,7 @@ const CORPUS: &[Case] = &[
         file: "linuxhw-rht1234-231597bdcc8a.bin",
         extension_blocks: 2,
         display_id_tags: &[0x03],
+        resolutions: &[(3840, 2160)],
         timings: 1,
         vrr_ranges: &[],
         eeodb: None,
@@ -57,6 +64,7 @@ const CORPUS: &[Case] = &[
         file: "linuxhw-lgd07ab-850201125827.bin",
         extension_blocks: 1,
         display_id_tags: &[0x20, 0x22],
+        resolutions: &[(2880, 1920)],
         timings: 3,
         vrr_ranges: &[],
         eeodb: None,
@@ -65,6 +73,7 @@ const CORPUS: &[Case] = &[
         file: "linuxhw-vsp0ace-bbd85289d441.bin",
         extension_blocks: 2,
         display_id_tags: &[0x03, 0x07],
+        resolutions: &[(2560, 1440), (1920, 1080)],
         timings: 5,
         vrr_ranges: &[(48, 165)],
         eeodb: None,
@@ -73,6 +82,7 @@ const CORPUS: &[Case] = &[
         file: "linuxhw-same035-ba65699a0a35.bin",
         extension_blocks: 2,
         display_id_tags: &[0x2A],
+        resolutions: &[(3840, 2160), (2560, 1440), (1920, 1080)],
         timings: 4,
         vrr_ranges: &[(48, 240)],
         eeodb: None,
@@ -122,6 +132,24 @@ fn real_hardware_corpus_parses_roundtrips_and_matches_capabilities() {
 
         let caps = edid.display_capabilities();
         assert_eq!(caps.timings.len(), case.timings, "{}", case.file);
+        let resolutions: Vec<(u32, u32)> = caps
+            .timings
+            .iter()
+            .filter_map(|timing| match &timing.timing {
+                DisplayTiming::Detailed(timing) => Some((timing.h_active, timing.v_active)),
+                DisplayTiming::DisplayIdDetailed(timing) => {
+                    Some((timing.h_active, timing.v_active))
+                }
+                _ => None,
+            })
+            .collect();
+        for expected in case.resolutions {
+            assert!(
+                resolutions.contains(expected),
+                "{}: missing resolution {expected:?} in {resolutions:?}",
+                case.file
+            );
+        }
         let mut vrr: Vec<(u16, u16)> = caps
             .vrr_ranges
             .iter()
@@ -130,14 +158,23 @@ fn real_hardware_corpus_parses_roundtrips_and_matches_capabilities() {
         vrr.sort_unstable();
         assert_eq!(vrr, case.vrr_ranges, "{}", case.file);
 
-        if let Some(count) = case.eeodb {
-            assert_eq!(edid.base.raw[126], 1, "{}", case.file);
-            assert_eq!(
-                edid.extensions[0].cta_hdmi_forum_extension_count(),
-                Some(count),
-                "{}",
+        match case.eeodb {
+            Some(count) => {
+                assert_eq!(edid.base.raw[126], 1, "{}", case.file);
+                assert_eq!(
+                    edid.extensions[0].cta_hdmi_forum_extension_count(),
+                    Some(count),
+                    "{}",
+                    case.file
+                );
+            }
+            None => assert!(
+                edid.extensions
+                    .iter()
+                    .all(|extension| extension.cta_hdmi_forum_extension_count().is_none()),
+                "{}: unexpected EEODB",
                 case.file
-            );
+            ),
         }
     }
 }
@@ -169,4 +206,26 @@ fn real_hardware_corpus_derivatives_fail_deterministically() {
             case.file
         );
     }
+}
+
+#[test]
+fn eeodb_fixture_serializes_through_both_pipelines() {
+    let bytes = load("linuxhw-mi-xmi27b4-47e309ecf78b.bin");
+
+    let strict = serialize_resolutions_checked(Some(&bytes), &[])
+        .expect("EEODB EDID must pass strict serialization");
+    let reparsed = Edid::from_bytes(&strict.bytes).expect("strict output must reparse");
+    assert_eq!(reparsed.extensions.len(), 2);
+    assert_eq!(
+        reparsed.extensions[0].cta_hdmi_forum_extension_count(),
+        Some(2)
+    );
+
+    let compatible = serialize_resolutions(Some(&bytes), &[]);
+    let reparsed = Edid::from_bytes(&compatible.bytes).expect("compatibility output must reparse");
+    assert_eq!(reparsed.extensions.len(), 2);
+    assert_eq!(
+        reparsed.extensions[0].cta_hdmi_forum_extension_count(),
+        Some(2)
+    );
 }

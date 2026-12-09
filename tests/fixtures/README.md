@@ -8,7 +8,7 @@ hardware rather than hand-built samples.
 
 | File | Display | Source |
 |---|---|---|
-| `local-boe-boe0a2d.bin` | Internal laptop panel, BOE product code `0x0A2D`, EDID 1.3 + DisplayID 1.2 with one Type I detailed timing (2560x1440) | Collected from this workstation's Windows registry (`HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY`, 2026-12-09). Serial field is zero and no product-name descriptor is present. |
+| `local-boe-boe0a2d.bin` | Internal laptop panel, BOE product code `0x0A2D`, EDID 1.4 + DisplayID 1.2 with one Type I detailed timing (2560x1440) | Collected from this workstation's Windows registry (`HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY`, 2026-12-09). Serial field is zero and no product-name descriptor is present. |
 | `linuxhw-mi-xmi27b4-47e309ecf78b.bin` | Mi Monitor, manufacturer `XMI`, model 10164 | [`Digital/Mi/XMI27B4/47E309ECF78B`](https://github.com/linuxhw/EDID/blob/master/Digital/Mi/XMI27B4/47E309ECF78B). Base EDID 1.3 with two CTA-861 extensions; HDMI Forum EEODB declares the real count `2` while the base count remains the legacy `1`. Carries DisplayID Type VII/X timing blocks inside CTA (extended tags `0x22`/`0x2A`) and HF/AMD VRR ranges of 48-160 Hz. The published dump repeats the 384-byte EDID twice; only one complete sequence is stored here. |
 | `linuxhw-boe-boe0c67-bb0bd7a62b1e.bin` | BOE `BOE0C67` panel | [`Digital/BOE/BOE0C67/BB0BD7A62B1E`](https://github.com/linuxhw/EDID/blob/master/Digital/BOE/BOE0C67/BB0BD7A62B1E). Base EDID + DisplayID 2.0 extension with a Dynamic Video Timing Range block (`0x25`, 40-60 Hz) and an embedded CTA data block (`0x81`). |
 | `linuxhw-rht1234-231597bdcc8a.bin` | `RHT1234` | [`Digital/Others/RHT1234/231597BDCC8A`](https://github.com/linuxhw/EDID/blob/master/Digital/Others/RHT1234/231597BDCC8A). Base EDID + CTA-861 + DisplayID 1.3 Type I detailed timing (3840x2160). |
@@ -20,7 +20,7 @@ The linuxhw samples come from the [linuxhw/EDID](https://github.com/linuxhw/EDID
 repository, which publishes decoded EDIDs collected by `hw-probe`. That
 repository is licensed CC BY 4.0; the samples are reproduced here with
 attribution. EDID payloads are factual device metadata and contain no
-owner-identifying fields.
+user/account identifiers; device serial-number fields may be present.
 
 ## Extraction
 

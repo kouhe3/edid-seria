@@ -509,6 +509,22 @@ pub struct Edid {
     pub extensions: Vec<EdidBlock>,
 }
 
+/// Keep the base extension count and any HDMI Forum override counts coherent.
+pub(crate) fn sync_extension_block_counts(base: &mut EdidBlock, extensions: &mut [EdidBlock]) {
+    let count = extensions.len() as u8;
+    let has_override = extensions
+        .first()
+        .and_then(|extension| extension.cta_hdmi_forum_extension_count())
+        .is_some();
+    // HDMI 2.1 displays keep the legacy base count at 1 and declare the real
+    // count in the override data block.
+    base.raw[126] = if has_override { 1 } else { count };
+    base.update_checksum();
+    for extension in extensions {
+        extension.set_cta_hdmi_forum_extension_count(count);
+    }
+}
+
 impl Edid {
     /// Parse and validate a complete EDID byte sequence.
     pub fn from_bytes(data: &[u8]) -> Result<Self, EdidError> {
@@ -522,11 +538,14 @@ impl Edid {
         base.validate_base()?;
 
         let actual = data.len() / EDID_BLOCK_SIZE - 1;
-        let declared = data
-            .get(EDID_BLOCK_SIZE..EDID_BLOCK_SIZE * 2)
-            .and_then(cta_eeodb_block_count)
-            .map(usize::from)
-            .unwrap_or(base.raw[126] as usize);
+        let declared = if base.raw[126] == 0 {
+            0
+        } else {
+            data.get(EDID_BLOCK_SIZE..EDID_BLOCK_SIZE * 2)
+                .and_then(cta_eeodb_block_count)
+                .map(usize::from)
+                .unwrap_or(base.raw[126] as usize)
+        };
         if declared != actual {
             return Err(EdidError::ExtensionCountMismatch { declared, actual });
         }
@@ -570,12 +589,15 @@ impl Edid {
     pub fn validate(&self) -> Result<(), EdidError> {
         self.base.validate_base()?;
         let actual = self.extensions.len();
-        let declared = self
-            .extensions
-            .first()
-            .and_then(|extension| extension.cta_hdmi_forum_extension_count())
-            .map(usize::from)
-            .unwrap_or(self.base.raw[126] as usize);
+        let declared = if self.base.raw[126] == 0 {
+            0
+        } else {
+            self.extensions
+                .first()
+                .and_then(|extension| extension.cta_hdmi_forum_extension_count())
+                .map(usize::from)
+                .unwrap_or(self.base.raw[126] as usize)
+        };
         if declared != actual {
             return Err(EdidError::ExtensionCountMismatch { declared, actual });
         }
@@ -586,19 +608,7 @@ impl Edid {
     }
 
     fn sync_extension_counts(&mut self) {
-        let count = self.extensions.len() as u8;
-        let has_override = self
-            .extensions
-            .first()
-            .and_then(|extension| extension.cta_hdmi_forum_extension_count())
-            .is_some();
-        // HDMI 2.1 displays keep the legacy base count at 1 and declare the
-        // real count in the override data block.
-        self.base.raw[126] = if has_override { 1 } else { count };
-        self.base.update_checksum();
-        if has_override {
-            self.extensions[0].set_cta_hdmi_forum_extension_count(count);
-        }
+        sync_extension_block_counts(&mut self.base, &mut self.extensions);
     }
 
     /// Insert a validated extension at `index`, updating the base extension count.
@@ -1507,6 +1517,66 @@ mod tests {
         edid.remove_extension(0);
         assert_eq!(edid.base.raw[126], 2);
         assert!(edid.to_bytes_checked().is_ok());
+
+        // A zero base count means "no extensions"; the override is not consulted.
+        let mut zero_base = base.clone();
+        zero_base.raw[126] = 0;
+        zero_base.update_checksum();
+        let zero_bytes = [zero_base.as_bytes(), cta.as_bytes(), plain.as_bytes()].concat();
+        assert!(matches!(
+            Edid::from_bytes(&zero_bytes),
+            Err(EdidError::ExtensionCountMismatch {
+                declared: 0,
+                actual: 2
+            })
+        ));
+
+        // An override that is not the first data block of Block 1 is ignored.
+        let mut two_base = base.clone();
+        two_base.raw[126] = 2;
+        two_base.update_checksum();
+        let misplaced = EdidBlock::from_cta_data_blocks(
+            3,
+            &[
+                CtaDataBlock {
+                    tag: 2,
+                    payload: vec![16],
+                },
+                CtaDataBlock {
+                    tag: 7,
+                    payload: vec![0x78, 3],
+                },
+            ],
+        )
+        .unwrap();
+        let misplaced_bytes =
+            [two_base.as_bytes(), misplaced.as_bytes(), plain.as_bytes()].concat();
+        let misplaced_edid =
+            Edid::from_bytes(&misplaced_bytes).expect("non-leading override is ignored");
+        assert_eq!(
+            misplaced_edid.extensions[0].cta_hdmi_forum_extension_count(),
+            None
+        );
+        assert!(misplaced_edid.to_bytes_checked().is_ok());
+
+        // The override is only defined for CTA-861-H (revision 3) or later.
+        let rev2_cta = EdidBlock::from_cta_data_blocks(
+            2,
+            &[CtaDataBlock {
+                tag: 7,
+                payload: vec![0x78, 2],
+            }],
+        )
+        .unwrap();
+        let mut one_base = base.clone();
+        one_base.raw[126] = 1;
+        one_base.update_checksum();
+        let rev2_bytes = [one_base.as_bytes(), rev2_cta.as_bytes()].concat();
+        let rev2_edid = Edid::from_bytes(&rev2_bytes).expect("revision 2 sequence is accepted");
+        assert_eq!(
+            rev2_edid.extensions[0].cta_hdmi_forum_extension_count(),
+            None
+        );
     }
 
     #[test]

@@ -13,14 +13,16 @@ All notable changes to `edid-seria` are documented here.
   blocks from the linuxhw/EDID collection plus one local panel.
 - HDMI Forum EDID Extension Override Data Block support:
   `EdidBlock::cta_hdmi_forum_extension_count`, validation that honours the
-  override, and count synchronisation when extensions are inserted or removed.
+  override (first data block of a CTA-861-H Block 1 only), count
+  synchronisation when extensions are inserted or removed, and support in the
+  resolution serializers.
 
 ### Fixed
 
 - DisplayID data-block parsing treats a zero-length Product Identification
   header as the start of trailing padding, so padded real-world extensions no
-  longer fail as truncated (5,902 of the 143,301 EDIDs scanned in the
-  linuxhw/EDID collection).
+  longer produce spurious zero-tag blocks or false truncation errors (5,902 of
+  the 143,301 EDIDs scanned in the linuxhw/EDID collection).
 - HDMI Forum VSDB fields after the FRL byte were read and written one byte too
   late. VRR ranges and DSC fields now follow the HDMI 2.1 layout (a real
   48-160 Hz HF-VSDB previously decoded as 32-707 Hz).

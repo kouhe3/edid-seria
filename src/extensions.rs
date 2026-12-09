@@ -3602,6 +3602,10 @@ fn parse_display_id_data_blocks(
     let mut blocks = Vec::new();
     let mut offset = 0;
     while offset < data.len() {
+        // An all-zero remainder is padding, including a one- or two-byte tail.
+        if data[offset..].iter().all(|&byte| byte == 0) {
+            break;
+        }
         let available_header = data.len() - offset;
         if available_header < 3 {
             return Err(ExtensionError::TruncatedDisplayIdDataBlockHeader {
@@ -3639,29 +3643,17 @@ fn parse_display_id_data_blocks(
 }
 
 fn cta_eeodb_offset(block: &[u8]) -> Option<usize> {
-    if block.len() < 128 || block[0] != 0x02 {
+    if block.len() < 128 || block[0] != 0x02 || block[1] < 3 {
         return None;
     }
     let dtd_offset = block[2] as usize;
-    let end = if dtd_offset == 0 { 127 } else { dtd_offset };
-    if !(4..=127).contains(&end) {
+    if dtd_offset != 0 && !(7..=127).contains(&dtd_offset) {
         return None;
     }
-    let mut offset = 4;
-    while offset < end {
-        let header = block[offset];
-        let tag = header >> 5;
-        let length = (header & 0x1F) as usize;
-        if length == 0 {
-            break;
-        }
-        if offset + 1 + length > end {
-            return None;
-        }
-        if tag == 7 && length >= 2 && block[offset + 1] == 0x78 {
-            return Some(offset);
-        }
-        offset += 1 + length;
+    // HDMI 2.1 requires a single EEODB as the first data block of Block 1:
+    // header 0xE2 (extended tag, length 2), extended tag 0x78, then the count.
+    if block[4] == 0xE2 && block[5] == 0x78 {
+        return Some(4);
     }
     None
 }
@@ -4309,13 +4301,10 @@ mod tests {
         block.raw[0] = 0x70;
         block.raw[1] = 0x12;
         block.raw[2] = 32;
-        block.raw[5..25].copy_from_slice(&[
+        block.raw[5..28].copy_from_slice(&[
             0x03, 0x01, 0x14, 0x19, 0x13, 0x01, 0x84, 0xFF, 0x09, 0xAF, 0x00, 0x2F, 0x00, 0x1F,
-            0x00, 0x9F, 0x05, 0x77, 0x00, 0x02,
+            0x00, 0x9F, 0x05, 0x77, 0x00, 0x02, 0x00, 0x05, 0x00,
         ]);
-        // A zero-length Product Identification header followed by zero filler.
-        block.raw[25] = 0x00;
-        block.raw[26] = 0x05;
         // DisplayID carries its checksum at the end of the declared payload.
         let sum: u8 = block.raw[1..37]
             .iter()
@@ -4331,6 +4320,29 @@ mod tests {
             blocks[0].view().unwrap(),
             DisplayIdDataBlockView::DetailedTiming { .. }
         ));
+    }
+
+    #[test]
+    fn display_id_single_zero_byte_tail_is_padding() {
+        let mut block = EdidBlock::new_default();
+        block.raw[0] = 0x70;
+        block.raw[1] = 0x12;
+        block.raw[2] = 24;
+        block.raw[5..28].copy_from_slice(&[
+            0x03, 0x01, 0x14, 0x19, 0x13, 0x01, 0x84, 0xFF, 0x09, 0xAF, 0x00, 0x2F, 0x00, 0x1F,
+            0x00, 0x9F, 0x05, 0x77, 0x00, 0x02, 0x00, 0x05, 0x00,
+        ]);
+        // raw[28] is the single zero padding byte.
+        let sum: u8 = block.raw[1..29]
+            .iter()
+            .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+        block.raw[29] = 0u8.wrapping_sub(sum);
+
+        let blocks = block
+            .display_id_data_blocks()
+            .expect("a single zero byte is padding");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].tag, 0x03);
     }
 
     #[test]
@@ -5522,6 +5534,52 @@ mod tests {
             }
             other => panic!("expected DolbyVision, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn freesync_v3_reads_and_writes_ten_bit_max_refresh_rate() {
+        let payload = vec![
+            0x1A, 0x00, 0x00, // OUI
+            0x03, // version 3
+            0x00, // flags
+            48,   // minimum refresh
+            0x00, // legacy maximum refresh (unused for v3)
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // v2 fields
+            0x68, // maximum refresh low byte: 0x168 = 360
+            0x01, // maximum refresh high bits
+        ];
+        let block = CtaDataBlock {
+            tag: 3,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::VendorSpecific(CtaVendorSpecificBlock::AmdFreeSync {
+            version,
+            min_refresh_hz,
+            max_refresh_hz,
+            ..
+        }) = &view
+        else {
+            panic!("expected AmdFreeSync view");
+        };
+        assert_eq!(*version, 3);
+        assert_eq!(*min_refresh_hz, Some(48));
+        assert_eq!(*max_refresh_hz, Some(360));
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let mut modified = match view {
+            CtaDataBlockView::VendorSpecific(block) => block,
+            _ => unreachable!(),
+        };
+        if let CtaVendorSpecificBlock::AmdFreeSync { max_refresh_hz, .. } = &mut modified {
+            *max_refresh_hz = Some(400);
+        }
+        let encoded = CtaDataBlockView::VendorSpecific(modified)
+            .to_data_block()
+            .unwrap();
+        assert_eq!(encoded.payload[6], 0x00); // legacy byte stays untouched
+        assert_eq!(encoded.payload[13], 0x90);
+        assert_eq!(encoded.payload[14] & 0x03, 0x01);
     }
 
     #[test]
