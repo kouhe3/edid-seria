@@ -39,9 +39,18 @@ const CORPUS: &[Case] = &[
         extension_blocks: 2,
         display_id_tags: &[],
         resolutions: &[(3840, 2160), (2560, 1440), (1920, 1080)],
-        timings: 4,
+        timings: 10,
         vrr_ranges: &[(48, 160), (48, 160)],
         eeodb: Some(2),
+    },
+    Case {
+        file: "linuxhw-sdc4206-d31d4b48498f.bin",
+        extension_blocks: 2,
+        display_id_tags: &[0x20, 0x22, 0x2B, 0x2E],
+        resolutions: &[(2880, 1800)],
+        timings: 2,
+        vrr_ranges: &[(30, 60), (30, 120), (30, 120)],
+        eeodb: None,
     },
     Case {
         file: "linuxhw-boe-boe0c67-bb0bd7a62b1e.bin",
@@ -245,6 +254,32 @@ fn same035_type_x_timings_expand_through_cvt_rb() {
         .filter(|timing| matches!(timing.timing, DisplayTiming::TypeX(_)))
         .count();
     assert_eq!(type_x, 3);
+}
+
+#[test]
+fn mi_cta_vtdbs_are_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-mi-xmi27b4-47e309ecf78b.bin")).unwrap();
+    let mut type7 = 0;
+    let mut type_x = Vec::new();
+    for extension in &edid.extensions {
+        type7 += extension.cta_vtdb_type7_timings().unwrap().len();
+        type_x.extend(extension.cta_vtdb_type_x_timings().unwrap());
+    }
+    assert_eq!(type7, 1);
+    assert_eq!(type_x.len(), 5);
+    assert_eq!(
+        type_x
+            .iter()
+            .map(|timing| (timing.h_active, timing.v_active, timing.v_refresh_hz))
+            .collect::<Vec<_>>(),
+        [
+            (3840, 2160, 144),
+            (2560, 1440, 160),
+            (2560, 1440, 144),
+            (1920, 1080, 160),
+            (1920, 1080, 144),
+        ]
+    );
 }
 
 #[test]

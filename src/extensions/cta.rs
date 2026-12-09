@@ -1,4 +1,7 @@
-use super::{ExtensionError, ExtensionWriteError};
+use super::{
+    DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdDetailedTiming, DisplayIdTypeXTiming,
+    ExtensionError, ExtensionWriteError,
+};
 
 /// Parsed CTA-861 extension block header and capability flags (Bytes 1-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -504,6 +507,18 @@ pub enum CtaExtendedDataBlockView {
     },
     /// CTA Adaptive-Sync Data Block, extended tag 0x1A.
     AdaptiveSync(CtaAdaptiveSync),
+    /// DisplayID Type VII Video Timing Data Block, extended tag 0x22.
+    VtdbType7 {
+        /// Decoded Type VII timing.
+        timing: DisplayIdDetailedTiming,
+        /// Descriptor bytes after the 20-byte Type VII timing.
+        extra: Vec<u8>,
+    },
+    /// DisplayID Type X Video Timing Data Block, extended tag 0x2A.
+    VtdbTypeX {
+        /// Formula-based timing descriptors in source order.
+        timings: Vec<DisplayIdTypeXTiming>,
+    },
     /// An unsupported CTA extended data block.
     Unknown {
         /// Extended tag code.
@@ -844,6 +859,40 @@ impl CtaDataBlockView {
                 payload[1] = adaptive_sync.flags;
                 payload[2] = adaptive_sync.min_refresh_hz;
                 payload[3] = adaptive_sync.max_refresh_hz;
+                Ok(CtaDataBlock { tag: 7, payload })
+            }
+            Self::Extended(CtaExtendedDataBlockView::VtdbType7 { timing, extra }) => {
+                if extra.len() > 7 {
+                    return Err(ExtensionWriteError::InvalidCtaVtdbLength {
+                        extended_tag: 0x22,
+                        length: extra.len(),
+                        reason: "descriptor tail exceeds 7 bytes",
+                    });
+                }
+                if timing.preferred {
+                    return Err(ExtensionWriteError::InvalidCtaVtdbLength {
+                        extended_tag: 0x22,
+                        length: 22 + extra.len(),
+                        reason: "preferred flag is not representable in CTA Type VII",
+                    });
+                }
+                let timing_bytes = super::encode_display_id_timing(timing, 0, false, 0x22, 2)?;
+                let mut payload = Vec::with_capacity(2 + timing_bytes.len() + extra.len());
+                payload.push(0x22);
+                payload.push(((extra.len() as u8) << 4) | 2);
+                payload.extend_from_slice(&timing_bytes);
+                payload.extend_from_slice(extra);
+                Ok(CtaDataBlock { tag: 7, payload })
+            }
+            Self::Extended(CtaExtendedDataBlockView::VtdbTypeX { timings }) => {
+                let block = DisplayIdDataBlockView::TypeXTiming {
+                    timings: timings.clone(),
+                }
+                .to_data_block()?;
+                let mut payload = Vec::with_capacity(2 + block.payload.len());
+                payload.push(0x2A);
+                payload.push(block.revision);
+                payload.extend_from_slice(&block.payload);
                 Ok(CtaDataBlock { tag: 7, payload })
             }
             Self::Extended(CtaExtendedDataBlockView::Y420Video { modes }) => {
@@ -1508,6 +1557,84 @@ impl CtaDataBlock {
                         max_refresh_hz,
                         raw: self.payload.clone(),
                     }),
+                ))
+            }
+            0x22 => {
+                if self.payload.len() < 22 {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 22,
+                    });
+                }
+                let body = &self.payload[1..];
+                let declared_extra = usize::from((body[0] & 0x70) >> 4);
+                if body.len() < 21 + declared_extra {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 22 + declared_extra,
+                    });
+                }
+                let extra = body[21..].to_vec();
+                if extra.len() > 7 {
+                    return Err(ExtensionError::InvalidCtaVtdbLength {
+                        extended_tag,
+                        length: self.payload.len(),
+                        reason: "descriptor tail exceeds 7 bytes",
+                    });
+                }
+                let timing_block = DisplayIdDataBlock {
+                    tag: 0x22,
+                    revision: 2,
+                    payload: body[1..21].to_vec(),
+                };
+                let mut timings = super::decode_detailed_timings(&timing_block, false)?;
+                Ok(CtaDataBlockView::Extended(
+                    CtaExtendedDataBlockView::VtdbType7 {
+                        timing: timings.remove(0),
+                        extra,
+                    },
+                ))
+            }
+            0x2A => {
+                let body = &self.payload[1..];
+                let Some(&revision) = body.first() else {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 2,
+                    });
+                };
+                let size = 6 + usize::from((revision & 0x70) >> 4);
+                if !(6..=8).contains(&size) {
+                    return Err(ExtensionError::InvalidDisplayIdTypeXDescriptorSize {
+                        size: size as u8,
+                    });
+                }
+                if body.len() < 1 + size {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 2 + size,
+                    });
+                }
+                if !(body.len() - 1).is_multiple_of(size) {
+                    return Err(ExtensionError::InvalidCtaVtdbLength {
+                        extended_tag,
+                        length: self.payload.len(),
+                        reason: "Type X payload is not a multiple of its descriptor size",
+                    });
+                }
+                let timing_block = DisplayIdDataBlock {
+                    tag: 0x2A,
+                    revision,
+                    payload: body[1..].to_vec(),
+                };
+                Ok(CtaDataBlockView::Extended(
+                    CtaExtendedDataBlockView::VtdbTypeX {
+                        timings: super::decode_type_x_timings(&timing_block)?,
+                    },
                 ))
             }
             extended_tag => Ok(CtaDataBlockView::Extended(
