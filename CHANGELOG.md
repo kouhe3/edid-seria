@@ -9,10 +9,10 @@ All notable changes to `edid-seria` are documented here.
 ### Added
 
 - Real-hardware regression corpus (`tests/fixtures`,
-  `tests/real_hardware_corpus.rs`) with seven EDID sequences captured from
+  `tests/real_hardware_corpus.rs`) with eight EDID sequences captured from
   real displays: DisplayID 1.2/1.3 Type I, DisplayID 2.0 Type VII, dynamic
-  timing ranges, HDMI Forum override counts, and raw-preserved unmodeled
-  blocks from the linuxhw/EDID collection plus one local panel.
+  timing ranges, Adaptive Sync, HDMI Forum override counts, and raw-preserved
+  unmodeled blocks from the linuxhw/EDID collection plus one local panel.
 - HDMI Forum EDID Extension Override Data Block support:
   `EdidBlock::cta_hdmi_forum_extension_count`, validation that honours the
   override (first data block of a CTA-861-H Block 1 only), count
@@ -27,6 +27,17 @@ All notable changes to `edid-seria` are documented here.
   `display_id_type_x_timings` accessor, capability aggregation, a typed
   encoder, and expansion through CVT-RB, CVT-RB2 (including the 1000/1001
   variant), and CVT-RB3.
+- CTA DisplayID Type VII and Type X Video Timing Data Blocks (extended tags
+  `0x22`/`0x2A`): `CtaExtendedDataBlockView::VtdbType7`/`VtdbTypeX`,
+  `cta_vtdb_type7_timings`/`cta_vtdb_type_x_timings`, typed encoders, and
+  capability aggregation.
+- DisplayID Adaptive Sync (tag `0x2B`):
+  `DisplayIdAdaptiveSyncDescriptor`, the `AdaptiveSync` data-block view,
+  `display_id_adaptive_sync_descriptors`, VRR-range aggregation, and a typed
+  encoder that preserves the reserved descriptor tail.
+- DisplayID ContainerID (tag `0x29`): `DisplayIdContainerId`, the
+  `ContainerId` data-block view, `display_id_container_ids`, and an exact
+  16-byte typed encoder.
 
 ### Fixed
 

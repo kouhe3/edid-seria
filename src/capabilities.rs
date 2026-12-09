@@ -40,11 +40,11 @@ pub enum CapabilitySource {
 pub enum DisplayTiming {
     /// A detailed timing descriptor from the Base block or a CTA-861 extension.
     Detailed(DetailedTiming),
-    /// A DisplayID Type I/VII detailed timing descriptor.
+    /// A DisplayID Type I/VII detailed timing descriptor, including CTA VTDBs.
     DisplayIdDetailed(crate::extensions::DisplayIdDetailedTiming),
     /// A DisplayID Type IX formula-based timing.
     Formula(DisplayIdFormulaTiming),
-    /// A DisplayID Type X formula-based timing.
+    /// A DisplayID Type X formula-based timing, including CTA VTDBs.
     TypeX(DisplayIdTypeXTiming),
     /// A DisplayID Type VIII enumerated timing code.
     Enumerated(DisplayIdEnumeratedTiming),
@@ -249,6 +249,23 @@ fn collect_cta_extension(
                             max_hz: u16::from(sync.max_refresh_hz),
                         });
                     }
+                    CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbType7 {
+                        timing,
+                        ..
+                    }) => {
+                        caps.timings.push(TimingSource {
+                            source,
+                            timing: DisplayTiming::DisplayIdDetailed(timing),
+                        });
+                    }
+                    CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbTypeX { timings }) => {
+                        for timing in timings {
+                            caps.timings.push(TimingSource {
+                                source,
+                                timing: DisplayTiming::TypeX(timing),
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -340,6 +357,15 @@ fn collect_display_id_extension(
                 source,
                 min_hz: u16::from(range.min_vfreq_hz),
                 max_hz: u16::from(range.max_vfreq_hz),
+            });
+        }
+    }
+    if let Ok(descriptors) = block.display_id_adaptive_sync_descriptors() {
+        for descriptor in descriptors {
+            caps.vrr_ranges.push(VrrRange {
+                source,
+                min_hz: u16::from(descriptor.min_refresh_hz),
+                max_hz: descriptor.max_refresh_hz,
             });
         }
     }

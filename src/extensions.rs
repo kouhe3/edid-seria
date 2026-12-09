@@ -845,6 +845,56 @@ impl DisplayIdTypeXTiming {
     }
 }
 
+/// DisplayID ContainerID Data Block (tag `0x29`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdContainerId {
+    /// 16-byte container identifier.
+    pub id: [u8; 16],
+}
+
+/// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
+///
+/// Each descriptor stores fixed refresh-rate bounds and the maximum
+/// single-frame duration changes in quarter-millisecond units. The block-level
+/// descriptor size is six bytes plus a reserved tail of up to seven bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdAdaptiveSyncDescriptor {
+    /// Native panel range (byte 0 bit 0).
+    pub native_panel_range: bool,
+    /// Average V-total mode (byte 0 bits 3:2): 0 = fixed, 1 = fixed and adaptive.
+    pub average_v_total_mode: u8,
+    /// Seamless transition support (byte 0 bit 4 is clear).
+    pub seamless_transition_supported: bool,
+    /// Maximum duration increase has no jitter impact (byte 0 bit 1).
+    pub increase_without_jitter_impact: bool,
+    /// Maximum duration decrease has no jitter impact (byte 0 bit 5).
+    pub decrease_without_jitter_impact: bool,
+    /// Maximum single-frame duration increase in quarter-milliseconds.
+    pub max_duration_increase_units: u8,
+    /// Minimum refresh rate in Hz (byte 2).
+    pub min_refresh_hz: u8,
+    /// Maximum refresh rate in Hz (1 + byte 3 + 256 * byte 4 bits 1:0).
+    pub max_refresh_hz: u16,
+    /// Maximum single-frame duration decrease in quarter-milliseconds.
+    pub max_duration_decrease_units: u8,
+    /// Reserved descriptor bytes after the six defined bytes.
+    pub reserved: Vec<u8>,
+}
+
+impl DisplayIdAdaptiveSyncDescriptor {
+    /// Maximum single-frame duration increase in microseconds.
+    #[must_use]
+    pub const fn max_duration_increase_us(&self) -> u32 {
+        self.max_duration_increase_units as u32 * 250
+    }
+
+    /// Maximum single-frame duration decrease in microseconds.
+    #[must_use]
+    pub const fn max_duration_decrease_us(&self) -> u32 {
+        self.max_duration_decrease_units as u32 * 250
+    }
+}
+
 /// A DisplayID Type VIII enumerated timing code (part of tag 0x23).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DisplayIdEnumeratedTiming {
@@ -905,6 +955,16 @@ pub enum DisplayIdDataBlockView {
     TypeXTiming {
         /// Formula-based timing descriptors in source order.
         timings: Vec<DisplayIdTypeXTiming>,
+    },
+    /// DisplayID Adaptive Sync descriptors (Tag 0x2B).
+    AdaptiveSync {
+        /// Adaptive Sync descriptors in source order.
+        descriptors: Vec<DisplayIdAdaptiveSyncDescriptor>,
+    },
+    /// DisplayID ContainerID block (Tag 0x29).
+    ContainerId {
+        /// Decoded container identifier.
+        container: DisplayIdContainerId,
     },
     /// DisplayID Type II compressed timings (Tag 0x04).
     Type2Timing {
@@ -990,6 +1050,15 @@ pub enum ExtensionWriteError {
         actual_tag: Option<u8>,
         /// Supplied payload length.
         length: usize,
+    },
+    /// A CTA DisplayID VTDB payload does not match its descriptor layout.
+    InvalidCtaVtdbLength {
+        /// CTA extended tag (`0x22` or `0x2A`).
+        extended_tag: u8,
+        /// Actual or supplied payload length.
+        length: usize,
+        /// Description of the invalid layout.
+        reason: &'static str,
     },
     /// HDR luminance fields must be present as a contiguous prefix.
     InvalidCtaHdrLuminanceOrder,
@@ -1125,6 +1194,18 @@ pub enum ExtensionWriteError {
         /// Supplied tag.
         tag: u8,
     },
+    /// A DisplayID Adaptive Sync block descriptor size is outside 6..=13 bytes.
+    InvalidDisplayIdAdaptiveSyncSize {
+        /// Derived descriptor size in bytes.
+        size: u8,
+    },
+    /// A DisplayID Adaptive Sync refresh-rate range is invalid (zero or min > max).
+    InvalidDisplayIdAdaptiveSyncRange {
+        /// Minimum refresh rate in Hz.
+        min_refresh_hz: u8,
+        /// Maximum refresh rate in Hz.
+        max_refresh_hz: u16,
+    },
     /// An embedded CTA block could not be decoded and re-encoded through its typed view.
     InvalidDisplayIdEmbeddedCta {
         /// Underlying CTA parsing error.
@@ -1222,6 +1303,14 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "CTA extended payload length {length} has tag {actual_tag:?}, expected {expected_tag}"
             ),
+            Self::InvalidCtaVtdbLength {
+                extended_tag,
+                length,
+                reason,
+            } => write!(
+                f,
+                "CTA extended tag 0x{extended_tag:02X} VTDB length {length} is invalid: {reason}"
+            ),
             Self::InvalidCtaVendorOui { expected, actual } => write!(
                 f,
                 "CTA vendor OUI {actual:02X?} does not match expected {expected:02X?}"
@@ -1303,6 +1392,17 @@ impl std::fmt::Display for ExtensionWriteError {
                     "DisplayID tag 0x{tag:02X} is not supported by this typed encoder"
                 )
             }
+            Self::InvalidDisplayIdAdaptiveSyncSize { size } => write!(
+                f,
+                "DisplayID Adaptive Sync descriptor size {size} is outside 6..=13 bytes"
+            ),
+            Self::InvalidDisplayIdAdaptiveSyncRange {
+                min_refresh_hz,
+                max_refresh_hz,
+            } => write!(
+                f,
+                "invalid DisplayID Adaptive Sync range: {min_refresh_hz} Hz .. {max_refresh_hz} Hz"
+            ),
             Self::InvalidDisplayIdDynamicRange { tag, reason } => write!(
                 f,
                 "DisplayID dynamic range data block 0x{tag:02X} has invalid range: {reason}"
@@ -1408,6 +1508,12 @@ impl DisplayIdDataBlock {
             0x2A => Ok(DisplayIdDataBlockView::TypeXTiming {
                 timings: decode_type_x_timings(self)?,
             }),
+            0x2B => Ok(DisplayIdDataBlockView::AdaptiveSync {
+                descriptors: decode_adaptive_sync(self)?,
+            }),
+            0x29 => Ok(DisplayIdDataBlockView::ContainerId {
+                container: decode_container_id(self)?,
+            }),
             0x04 => Ok(DisplayIdDataBlockView::Type2Timing {
                 timings: decode_type2_timings(self)?,
             }),
@@ -1460,6 +1566,8 @@ impl DisplayIdDataBlockView {
             Self::InterfaceFeatures { .. } => 0x26,
             Self::FormulaTiming { .. } => 0x24,
             Self::TypeXTiming { .. } => 0x2A,
+            Self::AdaptiveSync { .. } => 0x2B,
+            Self::ContainerId { .. } => 0x29,
             Self::Type2Timing { .. } => 0x04,
             Self::Type3Timing { .. } => 0x05,
             Self::Type5Timing { .. } => 0x11,
@@ -1873,6 +1981,14 @@ impl DisplayIdDataBlockView {
                     payload,
                 })
             }
+            Self::AdaptiveSync { descriptors } if tag == 0x2B => {
+                encode_adaptive_sync_descriptors(descriptors, tag)
+            }
+            Self::ContainerId { container } if tag == 0x29 => Ok(DisplayIdDataBlock {
+                tag,
+                revision: 0,
+                payload: container.id.to_vec(),
+            }),
             Self::DynamicVideoTimingRange { range } if tag == 0x25 => {
                 const MAX_PIXEL_KHZ: u32 = 0x0100_0000;
                 if !(1..=MAX_PIXEL_KHZ).contains(&range.min_pixel_clock_khz)
@@ -2153,6 +2269,72 @@ fn encode_display_id_timing(
         .copy_from_slice(&(v_offset | (u16::from(timing.v_sync_positive) << 15)).to_le_bytes());
     bytes[18..20].copy_from_slice(&v_width.to_le_bytes());
     Ok(bytes)
+}
+
+fn encode_adaptive_sync_descriptors(
+    descriptors: &[DisplayIdAdaptiveSyncDescriptor],
+    tag: u8,
+) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
+    if descriptors.is_empty() {
+        return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
+            tag,
+            length: 0,
+            minimum: 6,
+        });
+    }
+    let extra_len = descriptors
+        .iter()
+        .map(|descriptor| descriptor.reserved.len())
+        .max()
+        .unwrap_or(0);
+    if extra_len > 7 {
+        return Err(ExtensionWriteError::InvalidDisplayIdAdaptiveSyncSize {
+            size: extra_len as u8,
+        });
+    }
+    let mut payload = Vec::with_capacity(descriptors.len() * (6 + extra_len));
+    for descriptor in descriptors {
+        if descriptor.reserved.len() != extra_len {
+            return Err(ExtensionWriteError::InvalidDisplayIdAdaptiveSyncSize {
+                size: descriptor.reserved.len() as u8,
+            });
+        }
+        if descriptor.average_v_total_mode > 3 {
+            return Err(ExtensionWriteError::InvalidDisplayIdFeatureField {
+                field: "average_v_total_mode",
+                value: descriptor.average_v_total_mode,
+                maximum: 3,
+            });
+        }
+        if descriptor.min_refresh_hz == 0
+            || u16::from(descriptor.min_refresh_hz) > descriptor.max_refresh_hz
+            || descriptor.max_refresh_hz > 1024
+        {
+            return Err(ExtensionWriteError::InvalidDisplayIdAdaptiveSyncRange {
+                min_refresh_hz: descriptor.min_refresh_hz,
+                max_refresh_hz: descriptor.max_refresh_hz,
+            });
+        }
+        let flags = u8::from(descriptor.native_panel_range)
+            | (descriptor.average_v_total_mode << 2)
+            | (u8::from(!descriptor.seamless_transition_supported) << 4)
+            | (u8::from(descriptor.increase_without_jitter_impact) << 1)
+            | (u8::from(descriptor.decrease_without_jitter_impact) << 5);
+        let stored_max = descriptor.max_refresh_hz - 1;
+        payload.push(flags);
+        payload.push(descriptor.max_duration_increase_units);
+        payload.push(descriptor.min_refresh_hz);
+        payload.push((stored_max & 0xFF) as u8);
+        payload.push(((stored_max >> 8) & 0x03) as u8);
+        payload.push(descriptor.max_duration_decrease_units);
+        payload.extend_from_slice(&descriptor.reserved);
+    }
+    check_display_id_payload_length(payload.len())?;
+    Ok(DisplayIdDataBlock {
+        tag,
+        revision: (extra_len as u8) << 4,
+        payload,
+    })
 }
 
 fn type6_timing_len(timing: &DisplayIdType6Timing) -> usize {
@@ -2924,6 +3106,56 @@ fn decode_type_x_timings(
     Ok(timings)
 }
 
+fn decode_container_id(block: &DisplayIdDataBlock) -> Result<DisplayIdContainerId, ExtensionError> {
+    if block.payload.len() != 16 {
+        return Err(ExtensionError::InvalidDisplayIdContainerIdLength {
+            length: block.payload.len(),
+        });
+    }
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&block.payload);
+    Ok(DisplayIdContainerId { id })
+}
+
+fn decode_adaptive_sync(
+    block: &DisplayIdDataBlock,
+) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
+    let size = 6 + usize::from((block.revision & 0x70) >> 4);
+    if block.payload.is_empty() || !block.payload.len().is_multiple_of(size) {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: block.payload.len(),
+            minimum: size,
+            multiple: size,
+        });
+    }
+    let mut descriptors = Vec::with_capacity(block.payload.len() / size);
+    for bytes in block.payload.chunks_exact(size) {
+        let flags = bytes[0];
+        let min_refresh_hz = bytes[2];
+        let max_refresh_hz = 1 + u16::from(bytes[3]) + (u16::from(bytes[4] & 0x03) << 8);
+        if min_refresh_hz == 0 || u16::from(min_refresh_hz) > max_refresh_hz {
+            return Err(ExtensionError::InvalidDisplayIdAdaptiveSyncRange {
+                min_refresh_hz,
+                max_refresh_hz,
+            });
+        }
+        descriptors.push(DisplayIdAdaptiveSyncDescriptor {
+            native_panel_range: flags & 0x01 != 0,
+            average_v_total_mode: (flags >> 2) & 0x03,
+            seamless_transition_supported: flags & 0x10 == 0,
+            increase_without_jitter_impact: flags & 0x02 != 0,
+            decrease_without_jitter_impact: flags & 0x20 != 0,
+            max_duration_increase_units: bytes[1],
+            min_refresh_hz,
+            max_refresh_hz,
+            max_duration_decrease_units: bytes[5],
+            reserved: bytes[6..].to_vec(),
+        });
+    }
+    Ok(descriptors)
+}
+
 fn decode_enumerated_timing_codes(block: &DisplayIdDataBlock) -> Result<Vec<u16>, ExtensionError> {
     let two_byte = block.revision & 0x08 != 0;
     let bytes = &block.payload;
@@ -3009,6 +3241,18 @@ pub enum ExtensionError {
         /// Descriptor size in bytes derived from the block revision.
         size: u8,
     },
+    /// A DisplayID ContainerID payload is not exactly 16 bytes.
+    InvalidDisplayIdContainerIdLength {
+        /// Actual payload length.
+        length: usize,
+    },
+    /// A DisplayID Adaptive Sync refresh-rate range is invalid (zero or min > max).
+    InvalidDisplayIdAdaptiveSyncRange {
+        /// Minimum refresh rate in Hz.
+        min_refresh_hz: u8,
+        /// Maximum refresh rate in Hz.
+        max_refresh_hz: u16,
+    },
     /// A CTA data-block header declares bytes beyond the data-block collection.
     TruncatedDataBlock {
         /// Offset of the data-block header within the extension.
@@ -3044,6 +3288,15 @@ pub enum ExtensionError {
         length: usize,
         /// Minimum payload length including the extended tag.
         minimum: usize,
+    },
+    /// A CTA DisplayID VTDB payload does not match its descriptor layout.
+    InvalidCtaVtdbLength {
+        /// CTA extended tag (`0x22` or `0x2A`).
+        extended_tag: u8,
+        /// Actual payload length including the extended tag.
+        length: usize,
+        /// Description of the invalid layout.
+        reason: &'static str,
     },
     /// CTA vendor-specific data block payload is shorter than 3-byte OUI.
     TruncatedVendorSpecificDataBlock {
@@ -3152,6 +3405,17 @@ impl std::fmt::Display for ExtensionError {
                 f,
                 "DisplayID Type X descriptor size {size} is outside 6..=8 bytes"
             ),
+            Self::InvalidDisplayIdContainerIdLength { length } => write!(
+                f,
+                "DisplayID ContainerID payload length {length} is not 16 bytes"
+            ),
+            Self::InvalidDisplayIdAdaptiveSyncRange {
+                min_refresh_hz,
+                max_refresh_hz,
+            } => write!(
+                f,
+                "invalid DisplayID Adaptive Sync range: {min_refresh_hz} Hz .. {max_refresh_hz} Hz"
+            ),
             Self::InvalidDisplayIdDynamicRange { tag, reason } => write!(
                 f,
                 "DisplayID dynamic range data block 0x{tag:02X} has invalid range: {reason}"
@@ -3216,6 +3480,14 @@ impl std::fmt::Display for ExtensionError {
             } => write!(
                 f,
                 "CTA extended data block tag 0x{extended_tag:02X} has length {length}, minimum is {minimum}"
+            ),
+            Self::InvalidCtaVtdbLength {
+                extended_tag,
+                length,
+                reason,
+            } => write!(
+                f,
+                "CTA extended tag 0x{extended_tag:02X} VTDB length {length} is invalid: {reason}"
             ),
             Self::TruncatedVendorSpecificDataBlock { length } => write!(
                 f,
@@ -3711,6 +3983,41 @@ impl EdidBlock {
         Ok(timings)
     }
 
+    /// Read all DisplayID Adaptive Sync descriptors from DisplayID extension blocks.
+    pub fn display_id_adaptive_sync_descriptors(
+        &self,
+    ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut descriptors = Vec::new();
+        for block in blocks {
+            if block.tag != 0x2B {
+                continue;
+            }
+            if let DisplayIdDataBlockView::AdaptiveSync {
+                descriptors: block_descriptors,
+            } = block.view()?
+            {
+                descriptors.extend(block_descriptors);
+            }
+        }
+        Ok(descriptors)
+    }
+
+    /// Read all DisplayID ContainerID blocks from DisplayID extension blocks.
+    pub fn display_id_container_ids(&self) -> Result<Vec<DisplayIdContainerId>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut containers = Vec::new();
+        for block in blocks {
+            if block.tag != 0x29 {
+                continue;
+            }
+            if let DisplayIdDataBlockView::ContainerId { container } = block.view()? {
+                containers.push(container);
+            }
+        }
+        Ok(containers)
+    }
+
     /// Read the CTA-861 data-block collection without modifying the block.
     pub fn cta_data_blocks(&self) -> Result<Vec<CtaDataBlock>, ExtensionError> {
         if self.raw[0] != 0x02 {
@@ -3722,6 +4029,42 @@ impl EdidBlock {
             return Err(ExtensionError::InvalidDtdOffset { offset: end });
         }
         parse_cta_data_blocks(&self.raw[4..end], 4, dtd_offset == 0)
+    }
+
+    /// Read DisplayID Type VII VTDB timings from CTA-861 extended data blocks.
+    pub fn cta_vtdb_type7_timings(&self) -> Result<Vec<DisplayIdDetailedTiming>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut timings = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x22) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbType7 {
+                timing, ..
+            }) = block.view()?
+            {
+                timings.push(timing);
+            }
+        }
+        Ok(timings)
+    }
+
+    /// Read DisplayID Type X VTDB timings from CTA-861 extended data blocks.
+    pub fn cta_vtdb_type_x_timings(&self) -> Result<Vec<DisplayIdTypeXTiming>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut timings = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x2A) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbTypeX {
+                timings: block_timings,
+            }) = block.view()?
+            {
+                timings.extend(block_timings);
+            }
+        }
+        Ok(timings)
     }
 
     /// Read the extension block count declared by an HDMI Forum EDID
@@ -4969,6 +5312,246 @@ mod tests {
             bad_active.to_data_block(),
             Err(ExtensionWriteError::InvalidDisplayIdTimingField {
                 field: "h_active",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn display_id_adaptive_sync_and_container_id_roundtrip_and_queries() {
+        // Real-hardware payload from Samsung SDC4206: two descriptors,
+        // 30-120 Hz and 30-60 Hz, native panel range with both jitter flags.
+        let payload = vec![
+            0x27, 0x00, 0x1e, 0x77, 0x00, 0x00, //
+            0x27, 0x00, 0x1e, 0x3b, 0x00, 0x00,
+        ];
+        let block = DisplayIdDataBlock {
+            tag: 0x2B,
+            revision: 0,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::AdaptiveSync { descriptors } = &view else {
+            panic!("expected AdaptiveSync view");
+        };
+        assert_eq!(descriptors.len(), 2);
+        assert!(descriptors[0].native_panel_range);
+        assert_eq!(descriptors[0].average_v_total_mode, 1);
+        assert!(descriptors[0].seamless_transition_supported);
+        assert!(descriptors[0].increase_without_jitter_impact);
+        assert!(descriptors[0].decrease_without_jitter_impact);
+        assert_eq!(descriptors[0].min_refresh_hz, 30);
+        assert_eq!(descriptors[0].max_refresh_hz, 120);
+        assert_eq!(descriptors[0].max_duration_increase_us(), 0);
+        assert_eq!(descriptors[0].max_duration_decrease_us(), 0);
+        assert_eq!(descriptors[1].max_refresh_hz, 60);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let edid_block =
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let queried = edid_block.display_id_adaptive_sync_descriptors().unwrap();
+        assert_eq!(queried.len(), 2);
+        assert_eq!(queried[0].min_refresh_hz, 30);
+        assert_eq!(queried[0].max_refresh_hz, 120);
+
+        // A seven-byte descriptor preserves the reserved tail and encodes the
+        // size in the block revision's high nibble.
+        let mut extended = descriptors[0].clone();
+        extended.reserved = vec![0xAA];
+        extended.max_duration_increase_units = 4;
+        extended.max_duration_decrease_units = 8;
+        let encoded = DisplayIdDataBlockView::AdaptiveSync {
+            descriptors: vec![extended],
+        }
+        .to_data_block()
+        .unwrap();
+        assert_eq!(encoded.revision, 0x10);
+        assert_eq!(encoded.payload.len(), 7);
+        assert_eq!(encoded.payload[1], 4);
+        assert_eq!(encoded.payload[5], 8);
+        assert_eq!(encoded.payload[6], 0xAA);
+        let DisplayIdDataBlockView::AdaptiveSync { descriptors } = encoded.view().unwrap() else {
+            panic!("expected AdaptiveSync view");
+        };
+        assert_eq!(descriptors[0].max_duration_increase_us(), 1_000);
+        assert_eq!(descriptors[0].max_duration_decrease_us(), 2_000);
+        assert_eq!(descriptors[0].reserved, vec![0xAA]);
+
+        // Rejections: wrong payload multiple and an invalid refresh range.
+        let bad_length = DisplayIdDataBlock {
+            tag: 0x2B,
+            revision: 0,
+            payload: vec![0; 7],
+        };
+        assert!(matches!(
+            bad_length.view(),
+            Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                minimum: 6,
+                multiple: 6,
+                ..
+            })
+        ));
+        let mut bad_range = payload;
+        bad_range[2] = 121;
+        assert!(matches!(
+            DisplayIdDataBlock {
+                tag: 0x2B,
+                revision: 0,
+                payload: bad_range,
+            }
+            .view(),
+            Err(ExtensionError::InvalidDisplayIdAdaptiveSyncRange {
+                min_refresh_hz: 121,
+                max_refresh_hz: 120,
+            })
+        ));
+
+        // ContainerID is exactly 16 bytes and round-trips losslessly.
+        let container_payload = [
+            0x14, 0x23, 0xAF, 0x27, 0xE7, 0x14, 0x40, 0x1B, 0xB5, 0xC5, 0xE4, 0xA9, 0x52, 0x7D,
+            0x85, 0xC5,
+        ];
+        let container_block = DisplayIdDataBlock {
+            tag: 0x29,
+            revision: 0,
+            payload: container_payload.to_vec(),
+        };
+        let view = container_block.view().unwrap();
+        let DisplayIdDataBlockView::ContainerId { container } = &view else {
+            panic!("expected ContainerId view");
+        };
+        assert_eq!(container.id, container_payload);
+        assert_eq!(view.to_data_block().unwrap(), container_block);
+        let edid_block = EdidBlock::from_display_id_data_blocks(
+            0x20,
+            2,
+            0,
+            std::slice::from_ref(&container_block),
+        )
+        .unwrap();
+        assert_eq!(
+            edid_block.display_id_container_ids().unwrap()[0].id,
+            container_payload
+        );
+        let bad_container = DisplayIdDataBlock {
+            tag: 0x29,
+            revision: 0,
+            payload: vec![0; 15],
+        };
+        assert!(matches!(
+            bad_container.view(),
+            Err(ExtensionError::InvalidDisplayIdContainerIdLength { length: 15 })
+        ));
+    }
+
+    #[test]
+    fn cta_vtdb_type7_and_type_x_roundtrip_and_queries() {
+        // Real-hardware CTA DisplayID Type VII VTDB from the Mi fixture.
+        let type7_payload = vec![
+            0x22, 0x02, 0xff, 0xaf, 0x16, 0x04, 0xff, 0x0e, 0x7f, 0x01, 0x2f, 0x80, 0x1f, 0x00,
+            0x6f, 0x08, 0x27, 0x00, 0x02, 0x00, 0x04, 0x00,
+        ];
+        let type7 = CtaDataBlock {
+            tag: 7,
+            payload: type7_payload.clone(),
+        };
+        let view = type7.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbType7 { timing, extra }) =
+            &view
+        else {
+            panic!("expected VtdbType7 view");
+        };
+        assert_eq!(timing.pixel_clock_khz, 1_486_848);
+        assert_eq!((timing.h_active, timing.v_active), (3840, 2160));
+        assert_eq!(
+            (timing.h_sync_offset, timing.h_sync_width, timing.h_blank),
+            (48, 32, 384)
+        );
+        assert_eq!(
+            (timing.v_sync_offset, timing.v_sync_width, timing.v_blank),
+            (3, 5, 40)
+        );
+        assert!(extra.is_empty());
+        assert_eq!(view.to_data_block().unwrap(), type7);
+
+        // Real-hardware CTA DisplayID Type X VTDB: three CVT-RB timings.
+        let type_x_payload = vec![
+            0x2A, 0x00, 0x01, 0xff, 0x0e, 0x6f, 0x08, 0x8f, 0x01, 0xff, 0x09, 0x9f, 0x05, 0x9f,
+            0x01, 0xff, 0x09, 0x9f, 0x05, 0x8f,
+        ];
+        let type_x = CtaDataBlock {
+            tag: 7,
+            payload: type_x_payload.clone(),
+        };
+        let view = type_x.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbTypeX { timings }) = &view
+        else {
+            panic!("expected VtdbTypeX view");
+        };
+        assert_eq!(timings.len(), 3);
+        assert_eq!(
+            (
+                timings[0].h_active,
+                timings[0].v_active,
+                timings[0].v_refresh_hz
+            ),
+            (3840, 2160, 144)
+        );
+        assert_eq!(
+            (
+                timings[1].h_active,
+                timings[1].v_active,
+                timings[1].v_refresh_hz
+            ),
+            (2560, 1440, 160)
+        );
+        assert_eq!(view.to_data_block().unwrap(), type_x);
+
+        let edid_block =
+            EdidBlock::from_cta_data_blocks(3, &[type7.clone(), type_x.clone()]).unwrap();
+        assert_eq!(edid_block.cta_vtdb_type7_timings().unwrap().len(), 1);
+        assert_eq!(edid_block.cta_vtdb_type_x_timings().unwrap().len(), 3);
+
+        // Type VII descriptor tail bytes are preserved.
+        let mut with_extra = type7_payload;
+        with_extra[1] = 0x22;
+        with_extra.extend_from_slice(&[0xAA, 0xBB]);
+        let with_extra = CtaDataBlock {
+            tag: 7,
+            payload: with_extra,
+        };
+        let view = with_extra.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbType7 { extra, .. }) = &view
+        else {
+            panic!("expected VtdbType7 view");
+        };
+        assert_eq!(extra, &[0xAA, 0xBB]);
+        assert_eq!(view.to_data_block().unwrap(), with_extra);
+
+        // Type X rejects a payload that is not a multiple of its descriptor size.
+        let bad_type_x = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x2A, 0x00, 0x01, 0xff, 0x0e, 0x6f, 0x08, 0x8f, 0x00],
+        };
+        assert!(matches!(
+            bad_type_x.view(),
+            Err(ExtensionError::InvalidCtaVtdbLength {
+                extended_tag: 0x2A,
+                ..
+            })
+        ));
+
+        // Type VII requires at least the descriptor byte and a 20-byte timing.
+        let truncated = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x22, 0x02, 0x00],
+        };
+        assert!(matches!(
+            truncated.view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x22,
+                minimum: 22,
                 ..
             })
         ));
