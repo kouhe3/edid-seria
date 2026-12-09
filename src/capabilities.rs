@@ -223,7 +223,7 @@ fn collect_cta_extension(
                             caps.vrr_ranges.push(VrrRange {
                                 source,
                                 min_hz: u16::from(min),
-                                max_hz: u16::from(max),
+                                max_hz: max,
                             });
                         }
                     }
