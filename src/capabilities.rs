@@ -302,6 +302,32 @@ fn collect_display_id_extension(
             });
         }
     }
+    if let Ok(bitmaps) = block.display_id_vesa_dmt_timings() {
+        for bitmap in bitmaps {
+            for code in bitmap.ids() {
+                caps.timings.push(TimingSource {
+                    source,
+                    timing: DisplayTiming::Enumerated(DisplayIdEnumeratedTiming {
+                        code_type: 0,
+                        code: u16::from(code),
+                    }),
+                });
+            }
+        }
+    }
+    if let Ok(bitmaps) = block.display_id_cta_vic_timings() {
+        for bitmap in bitmaps {
+            for code in bitmap.vics() {
+                caps.timings.push(TimingSource {
+                    source,
+                    timing: DisplayTiming::Enumerated(DisplayIdEnumeratedTiming {
+                        code_type: 1,
+                        code: u16::from(code),
+                    }),
+                });
+            }
+        }
+    }
     if let Ok(timings) = block.display_id_type2_timings() {
         for timing in timings {
             caps.timings.push(TimingSource {

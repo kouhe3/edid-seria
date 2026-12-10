@@ -380,6 +380,239 @@ impl BaseMetadata {
     }
 }
 
+/// Video input definition from the EDID base block (byte 20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoInputDefinition {
+    /// Digital input (byte 20 bit 7 set).
+    Digital(DigitalInputDefinition),
+    /// Analog input (byte 20 bit 7 clear).
+    Analog(AnalogInputDefinition),
+}
+
+/// Digital input definition (base byte 20, bit 7 = 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DigitalInputDefinition {
+    /// EDID 1.4 color bit depth (bits 6:4).
+    ///
+    /// `None` for EDID 1.0–1.3, where these bits are reserved.
+    pub bit_depth: Option<DigitalBitDepth>,
+    /// EDID 1.4 digital interface type (bits 3:0).
+    ///
+    /// `None` for EDID 1.0–1.3, where these bits are reserved.
+    pub interface: Option<DigitalInterface>,
+    /// DFP 1.x compatible TMDS (bit 0) in EDID 1.2/1.3.
+    ///
+    /// Always `false` for EDID 1.0/1.1 (reserved) and EDID 1.4 (bit 0 is
+    /// part of the interface code).
+    pub dfp_1x_compatible: bool,
+    /// Original input-definition byte, preserving reserved bits.
+    pub raw: u8,
+}
+
+/// Color bit depth per primary channel (EDID 1.4 byte 20 bits 6:4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DigitalBitDepth {
+    /// Code 000: bit depth not defined.
+    Undefined,
+    /// 6 bits per channel.
+    Six,
+    /// 8 bits per channel.
+    Eight,
+    /// 10 bits per channel.
+    Ten,
+    /// 12 bits per channel.
+    Twelve,
+    /// 14 bits per channel.
+    Fourteen,
+    /// 16 bits per channel.
+    Sixteen,
+    /// Code 111: reserved.
+    Reserved,
+}
+
+impl DigitalBitDepth {
+    /// Return the bit depth per channel, or `None` for undefined/reserved codes.
+    #[must_use]
+    pub const fn bits(self) -> Option<u8> {
+        match self {
+            Self::Six => Some(6),
+            Self::Eight => Some(8),
+            Self::Ten => Some(10),
+            Self::Twelve => Some(12),
+            Self::Fourteen => Some(14),
+            Self::Sixteen => Some(16),
+            Self::Undefined | Self::Reserved => None,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Six,
+            2 => Self::Eight,
+            3 => Self::Ten,
+            4 => Self::Twelve,
+            5 => Self::Fourteen,
+            6 => Self::Sixteen,
+            7 => Self::Reserved,
+            _ => Self::Undefined,
+        }
+    }
+}
+
+/// Digital interface type (EDID 1.4 byte 20 bits 3:0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DigitalInterface {
+    /// Code 0x0: interface not defined.
+    Undefined,
+    /// Code 0x1: DVI.
+    Dvi,
+    /// Code 0x2: HDMI-a.
+    HdmiA,
+    /// Code 0x3: HDMI-b.
+    HdmiB,
+    /// Code 0x4: MDDI.
+    Mddi,
+    /// Code 0x5: DisplayPort.
+    DisplayPort,
+    /// Codes 0x6–0xF: reserved.
+    Reserved(u8),
+}
+
+impl DigitalInterface {
+    /// Return the four-bit interface code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Undefined => 0x0,
+            Self::Dvi => 0x1,
+            Self::HdmiA => 0x2,
+            Self::HdmiB => 0x3,
+            Self::Mddi => 0x4,
+            Self::DisplayPort => 0x5,
+            Self::Reserved(code) => code,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            0x0 => Self::Undefined,
+            0x1 => Self::Dvi,
+            0x2 => Self::HdmiA,
+            0x3 => Self::HdmiB,
+            0x4 => Self::Mddi,
+            0x5 => Self::DisplayPort,
+            reserved => Self::Reserved(reserved),
+        }
+    }
+}
+
+/// Analog video signal level (byte 20 bits 6:5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalogSignalLevel {
+    /// 0.700 V (black) / 0.300 V (sync) / 1.000 V p-p (white).
+    Level0700_0300_1000,
+    /// 0.714 V (black) / 0.286 V (sync) / 1.000 V p-p (white).
+    Level0714_0286_1000,
+    /// 1.000 V (black) / 0.400 V (sync) / 1.400 V p-p (white).
+    Level1000_0400_1400,
+    /// 0.700 V (black) / 0.000 V (sync) / 0.700 V p-p (white).
+    Level0700_0000_0700,
+}
+
+impl AnalogSignalLevel {
+    /// Return the two-bit signal-level code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Level0700_0300_1000 => 0,
+            Self::Level0714_0286_1000 => 1,
+            Self::Level1000_0400_1400 => 2,
+            Self::Level0700_0000_0700 => 3,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code & 0x03 {
+            1 => Self::Level0714_0286_1000,
+            2 => Self::Level1000_0400_1400,
+            3 => Self::Level0700_0000_0700,
+            _ => Self::Level0700_0300_1000,
+        }
+    }
+}
+
+/// Analog input definition (base byte 20, bit 7 = 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalogInputDefinition {
+    /// Video signal level standard.
+    pub signal_level: AnalogSignalLevel,
+    /// Blank-to-black setup or pedestal is expected.
+    pub blank_to_black_setup: bool,
+    /// Separate sync is supported.
+    pub separate_sync: bool,
+    /// Composite sync is supported.
+    pub composite_sync: bool,
+    /// Sync-on-green is supported.
+    pub sync_on_green: bool,
+    /// Serration is required.
+    pub serration: bool,
+    /// Original input-definition byte.
+    pub raw: u8,
+}
+
+/// Feature-support flags from the EDID base block (byte 24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeatureSupport {
+    /// DPMS standby (bit 7).
+    pub standby: bool,
+    /// DPMS suspend (bit 6).
+    pub suspend: bool,
+    /// DPMS active-off / very low power (bit 5).
+    pub active_off: bool,
+    /// Meaning of bits 4:3, which depends on revision and input type.
+    pub color_support: FeatureColorSupport,
+    /// sRGB is the default color space (bit 2).
+    pub srgb: bool,
+    /// Preferred-timing flag (bit 1).
+    ///
+    /// EDID 1.4: the first detailed timing includes the native pixel format
+    /// and preferred refresh rate. EDID 1.0–1.3: the first detailed timing is
+    /// the preferred timing.
+    pub preferred_timing: bool,
+    /// Bit 0: continuous-frequency support in EDID 1.4, GTF support in
+    /// EDID 1.0–1.3.
+    pub continuous_frequency: bool,
+    /// Original feature-support byte.
+    pub raw: u8,
+}
+
+/// Meaning of feature-support bits 4:3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeatureColorSupport {
+    /// EDID 1.4 digital input: YCbCr format support flags.
+    YCbCrFormats {
+        /// YCbCr 4:4:4 (bit 3).
+        ycbcr_444: bool,
+        /// YCbCr 4:2:2 (bit 4).
+        ycbcr_422: bool,
+    },
+    /// EDID 1.4 analog input or EDID 1.0–1.3: display color type.
+    DisplayType(DisplayType),
+}
+
+/// Display color type from feature-support bits 4:3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayType {
+    /// Monochrome or grayscale display.
+    MonochromeOrGrayscale,
+    /// RGB color display.
+    RgbColor,
+    /// Non-RGB color display.
+    NonRgbColor,
+    /// Undefined display color type.
+    Undefined,
+}
+
 /// One white-point entry in an Additional Color Point descriptor (tag 0xFB).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AdditionalColorPoint {
@@ -1205,6 +1438,31 @@ impl EdidBlock {
         })
     }
 
+    /// Decode the video input definition (byte 20) using this block's EDID minor revision.
+    pub fn video_input_definition(&self) -> Result<VideoInputDefinition, MetadataError> {
+        if self.raw[..8] != EDID_HEADER {
+            return Err(MetadataError::NotBaseBlock);
+        }
+        let input = self.raw[20];
+        Ok(if input & 0x80 != 0 {
+            VideoInputDefinition::Digital(decode_digital_input(input, self.raw[19]))
+        } else {
+            VideoInputDefinition::Analog(decode_analog_input(input))
+        })
+    }
+
+    /// Decode the feature-support flags (byte 24) using this block's EDID minor revision.
+    pub fn feature_support(&self) -> Result<FeatureSupport, MetadataError> {
+        if self.raw[..8] != EDID_HEADER {
+            return Err(MetadataError::NotBaseBlock);
+        }
+        Ok(decode_feature_support(
+            self.raw[24],
+            self.raw[20] & 0x80 != 0,
+            self.raw[19],
+        ))
+    }
+
     /// Encode base-block identity and capability fields.
     pub fn set_metadata(&mut self, metadata: &BaseMetadata) -> Result<(), MetadataError> {
         if self.raw[..8] != EDID_HEADER {
@@ -1444,6 +1702,62 @@ fn encode_color_point(cp: &AdditionalColorPoint, target: &mut [u8]) -> Result<()
     Ok(())
 }
 
+fn decode_digital_input(input: u8, edid_minor: u8) -> DigitalInputDefinition {
+    if edid_minor >= 4 {
+        DigitalInputDefinition {
+            bit_depth: Some(DigitalBitDepth::from_code((input >> 4) & 0x07)),
+            interface: Some(DigitalInterface::from_code(input & 0x0F)),
+            dfp_1x_compatible: false,
+            raw: input,
+        }
+    } else {
+        DigitalInputDefinition {
+            bit_depth: None,
+            interface: None,
+            dfp_1x_compatible: edid_minor >= 2 && input & 0x01 != 0,
+            raw: input,
+        }
+    }
+}
+
+fn decode_analog_input(input: u8) -> AnalogInputDefinition {
+    AnalogInputDefinition {
+        signal_level: AnalogSignalLevel::from_code((input >> 5) & 0x03),
+        blank_to_black_setup: input & 0x10 != 0,
+        separate_sync: input & 0x08 != 0,
+        composite_sync: input & 0x04 != 0,
+        sync_on_green: input & 0x02 != 0,
+        serration: input & 0x01 != 0,
+        raw: input,
+    }
+}
+
+fn decode_feature_support(flags: u8, digital: bool, edid_minor: u8) -> FeatureSupport {
+    let color_support = if digital && edid_minor >= 4 {
+        FeatureColorSupport::YCbCrFormats {
+            ycbcr_444: flags & 0x08 != 0,
+            ycbcr_422: flags & 0x10 != 0,
+        }
+    } else {
+        FeatureColorSupport::DisplayType(match (flags >> 3) & 0x03 {
+            0 => DisplayType::MonochromeOrGrayscale,
+            1 => DisplayType::RgbColor,
+            2 => DisplayType::NonRgbColor,
+            _ => DisplayType::Undefined,
+        })
+    };
+    FeatureSupport {
+        standby: flags & 0x80 != 0,
+        suspend: flags & 0x40 != 0,
+        active_off: flags & 0x20 != 0,
+        color_support,
+        srgb: flags & 0x04 != 0,
+        preferred_timing: flags & 0x02 != 0,
+        continuous_frequency: flags & 0x01 != 0,
+        raw: flags,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1467,6 +1781,128 @@ mod tests {
         };
         block.set_metadata(&metadata).unwrap();
         assert_eq!(block.metadata().unwrap(), metadata);
+    }
+
+    #[test]
+    fn decodes_edid_14_digital_input_and_feature_support() {
+        let mut block = EdidBlock::new_default();
+        block.raw[20] = 0xA5; // 8 bpc, DisplayPort
+        block.raw[24] = 0x1F; // YCbCr 4:4:4 + 4:2:2, sRGB, preferred, continuous
+
+        let VideoInputDefinition::Digital(input) = block.video_input_definition().unwrap() else {
+            panic!("expected digital input");
+        };
+        assert_eq!(input.bit_depth, Some(DigitalBitDepth::Eight));
+        assert_eq!(input.interface, Some(DigitalInterface::DisplayPort));
+        assert!(!input.dfp_1x_compatible);
+        assert_eq!(input.raw, 0xA5);
+
+        let features = block.feature_support().unwrap();
+        assert_eq!(
+            features.color_support,
+            FeatureColorSupport::YCbCrFormats {
+                ycbcr_444: true,
+                ycbcr_422: true,
+            }
+        );
+        assert!(features.srgb);
+        assert!(features.preferred_timing);
+        assert!(features.continuous_frequency);
+        assert!(!features.standby);
+        assert!(!features.suspend);
+        assert!(!features.active_off);
+        assert_eq!(features.raw, 0x1F);
+    }
+
+    #[test]
+    fn decodes_edid_13_digital_dfp_and_display_type() {
+        let mut block = EdidBlock::new_default();
+        block.raw[19] = 3;
+        block.raw[20] = 0x81; // DFP 1.x compatible TMDS
+        block.raw[24] = 0x18; // display color type undefined
+
+        let VideoInputDefinition::Digital(input) = block.video_input_definition().unwrap() else {
+            panic!("expected digital input");
+        };
+        assert_eq!(input.bit_depth, None);
+        assert_eq!(input.interface, None);
+        assert!(input.dfp_1x_compatible);
+        assert_eq!(input.raw, 0x81);
+
+        let features = block.feature_support().unwrap();
+        assert_eq!(
+            features.color_support,
+            FeatureColorSupport::DisplayType(DisplayType::Undefined)
+        );
+    }
+
+    #[test]
+    fn decodes_edid_10_digital_reserved_bits_and_analog_input() {
+        let mut block = EdidBlock::new_default();
+        block.raw[19] = 0;
+        block.raw[20] = 0xFE; // reserved digital bits, no DFP flag in EDID 1.0
+        let VideoInputDefinition::Digital(input) = block.video_input_definition().unwrap() else {
+            panic!("expected digital input");
+        };
+        assert_eq!(input.bit_depth, None);
+        assert_eq!(input.interface, None);
+        assert!(!input.dfp_1x_compatible);
+        assert_eq!(input.raw, 0xFE);
+
+        block.raw[19] = 4;
+        block.raw[20] = 0x57; // 1.000/0.400 V, blank setup, composite, sync-on-green, serration
+        let VideoInputDefinition::Analog(input) = block.video_input_definition().unwrap() else {
+            panic!("expected analog input");
+        };
+        assert_eq!(input.signal_level, AnalogSignalLevel::Level1000_0400_1400);
+        assert!(input.blank_to_black_setup);
+        assert!(!input.separate_sync);
+        assert!(input.composite_sync);
+        assert!(input.sync_on_green);
+        assert!(input.serration);
+        assert_eq!(input.raw, 0x57);
+
+        block.raw[24] = 0x18; // EDID 1.4 analog uses display type
+        assert_eq!(
+            block.feature_support().unwrap().color_support,
+            FeatureColorSupport::DisplayType(DisplayType::Undefined)
+        );
+    }
+
+    #[test]
+    fn input_and_feature_decoding_preserves_raw_bytes() {
+        let mut block = EdidBlock::new_default();
+        for minor in 0..=4 {
+            block.raw[19] = minor;
+            for byte in 0..=u8::MAX {
+                block.raw[20] = byte;
+                let raw = match block.video_input_definition().unwrap() {
+                    VideoInputDefinition::Digital(input) => input.raw,
+                    VideoInputDefinition::Analog(input) => input.raw,
+                };
+                assert_eq!(raw, byte, "input byte 0x{byte:02X} at EDID 1.{minor}");
+                block.raw[24] = byte;
+                assert_eq!(
+                    block.feature_support().unwrap().raw,
+                    byte,
+                    "feature byte 0x{byte:02X} at EDID 1.{minor}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn input_and_feature_decoding_rejects_extension_blocks() {
+        let mut block = EdidBlock::new_default();
+        block.raw[0] = 0x02;
+        assert!(matches!(
+            block.video_input_definition(),
+            Err(MetadataError::NotBaseBlock)
+        ));
+        assert!(matches!(
+            block.feature_support(),
+            Err(MetadataError::NotBaseBlock)
+        ));
     }
 
     #[test]

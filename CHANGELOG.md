@@ -4,6 +4,25 @@ All notable changes to `edid-seria` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- DisplayID CTA-861 VIC presence bitmaps (tag `0x08`):
+  `DisplayIdCtaVicTimings` with `vics`/`supports`/`from_vics`, the
+  `CtaVicTimings` data-block view, the `display_id_cta_vic_timings` accessor,
+  VIC capability aggregation as enumerated CTA timings, and a typed encoder
+  that preserves payload bytes beyond the eight-byte bitmap.
+- Typed base-block input and feature decoding:
+  `EdidBlock::video_input_definition` and `EdidBlock::feature_support`,
+  covering EDID 1.4 digital bit depth/interface codes, EDID 1.2/1.3 DFP 1.x
+  compatibility, analog signal level and sync flags, and revision-aware
+  feature bits (DPMS, display type vs. YCbCr format flags, sRGB, preferred
+  timing, GTF/continuous frequency).
+- DisplayID VESA DMT Standard Timing bitmaps (tag `0x07`):
+  `DisplayIdVesaDmtTimings` with `ids`/`supports`/`from_ids`, the
+  `VesaDmtTimings` data-block view, the `display_id_vesa_dmt_timings`
+  accessor, DMT-ID capability aggregation as enumerated timings, and a typed
+  encoder that preserves payload bytes beyond the ten-byte bitmap.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

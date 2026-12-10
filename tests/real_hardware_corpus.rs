@@ -9,7 +9,8 @@
 use std::path::PathBuf;
 
 use edid_seria::{
-    DisplayIdDataBlockView, DisplayTiming, Edid, EdidError, serialize_resolutions,
+    DigitalBitDepth, DigitalInterface, DisplayIdDataBlockView, DisplayTiming, Edid, EdidError,
+    FeatureColorSupport, VideoInputDefinition, serialize_resolutions,
     serialize_resolutions_checked,
 };
 
@@ -84,7 +85,7 @@ const CORPUS: &[Case] = &[
         extension_blocks: 2,
         display_id_tags: &[0x03, 0x07],
         resolutions: &[(2560, 1440), (1920, 1080)],
-        timings: 5,
+        timings: 10,
         vrr_ranges: &[(48, 165)],
         eeodb: None,
     },
@@ -188,6 +189,60 @@ fn real_hardware_corpus_parses_roundtrips_and_matches_capabilities() {
             ),
         }
     }
+}
+
+#[test]
+fn local_base_input_and_feature_support_are_typed() {
+    let bytes = load("local-boe-boe0a2d.bin");
+    let edid = Edid::from_bytes(&bytes).unwrap();
+
+    let VideoInputDefinition::Digital(input) = edid.base.video_input_definition().unwrap() else {
+        panic!("expected a digital input");
+    };
+    assert_eq!(input.bit_depth, Some(DigitalBitDepth::Eight));
+    assert_eq!(input.interface, Some(DigitalInterface::DisplayPort));
+    assert!(!input.dfp_1x_compatible);
+    assert_eq!(input.raw, 0xA5);
+
+    let features = edid.base.feature_support().unwrap();
+    assert_eq!(
+        features.color_support,
+        FeatureColorSupport::YCbCrFormats {
+            ycbcr_444: false,
+            ycbcr_422: false,
+        }
+    );
+    assert!(features.preferred_timing);
+    assert!(features.continuous_frequency);
+    assert_eq!(features.raw, 0x03);
+}
+
+#[test]
+fn vsp_vesa_dmt_bitmap_is_typed_and_aggregated() {
+    let bytes = load("linuxhw-vsp0ace-bbd85289d441.bin");
+    let edid = Edid::from_bytes(&bytes).unwrap();
+    let bitmaps: Vec<_> = edid
+        .extensions
+        .iter()
+        .flat_map(|extension| extension.display_id_vesa_dmt_timings().unwrap_or_default())
+        .collect();
+    assert_eq!(bitmaps.len(), 1);
+    assert_eq!(bitmaps[0].ids(), vec![0x1C, 0x23, 0x33, 0x3A, 0x45]);
+    assert!(bitmaps[0].supports(0x1C));
+    assert!(!bitmaps[0].supports(0x1D));
+
+    let dmt_codes: Vec<u16> = edid
+        .display_capabilities()
+        .timings
+        .iter()
+        .filter_map(|timing| match &timing.timing {
+            DisplayTiming::Enumerated(enumerated) if enumerated.code_type == 0 => {
+                Some(enumerated.code)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dmt_codes, vec![0x1C, 0x23, 0x33, 0x3A, 0x45]);
 }
 
 #[test]

@@ -852,6 +852,125 @@ pub struct DisplayIdContainerId {
     pub id: [u8; 16],
 }
 
+/// DisplayID VESA DMT Standard Timing presence bitmap (tag `0x07`).
+///
+/// The first ten payload bytes form a bitmap: bit `i`, counted from the least
+/// significant bit of each byte, marks DMT ID `i + 1` as supported. This
+/// covers DMT IDs `0x01`–`0x50`. DMT IDs are reported verbatim and are not
+/// expanded to timings; payload bytes beyond the ten-byte bitmap are preserved
+/// in [`Self::raw_tail`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdVesaDmtTimings {
+    /// Presence bitmap bytes (at most ten).
+    pub bitmap: Vec<u8>,
+    /// Payload bytes beyond the ten-byte bitmap, preserved verbatim.
+    pub raw_tail: Vec<u8>,
+}
+
+fn bitmap_ids(bitmap: &[u8], maximum_bytes: usize) -> Vec<u8> {
+    let mut ids = Vec::new();
+    for (byte_index, &byte) in bitmap.iter().take(maximum_bytes).enumerate() {
+        let mut bits = byte;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            ids.push((byte_index * 8 + bit + 1) as u8);
+            bits &= bits - 1;
+        }
+    }
+    ids
+}
+
+fn bitmap_contains(bitmap: &[u8], id: u8, maximum_id: u8) -> bool {
+    if id == 0 || id > maximum_id {
+        return false;
+    }
+    let bit = usize::from(id - 1);
+    bitmap
+        .get(bit / 8)
+        .is_some_and(|byte| byte & (1 << (bit % 8)) != 0)
+}
+
+fn bitmap_set(bitmap: &mut [u8], id: u8) {
+    let bit = usize::from(id - 1);
+    bitmap[bit / 8] |= 1 << (bit % 8);
+}
+
+impl DisplayIdVesaDmtTimings {
+    /// Build a canonical ten-byte bitmap from DMT IDs.
+    ///
+    /// IDs outside `0x01..=0x50` cannot be represented by the block.
+    pub fn from_ids(ids: &[u8]) -> Result<Self, ExtensionWriteError> {
+        let mut bitmap = vec![0u8; 10];
+        for &id in ids {
+            if !(1..=0x50).contains(&id) {
+                return Err(ExtensionWriteError::InvalidDisplayIdDmtId { id });
+            }
+            bitmap_set(&mut bitmap, id);
+        }
+        Ok(Self {
+            bitmap,
+            raw_tail: Vec::new(),
+        })
+    }
+
+    /// Return the supported DMT IDs in ascending order.
+    #[must_use]
+    pub fn ids(&self) -> Vec<u8> {
+        bitmap_ids(&self.bitmap, 10)
+    }
+
+    /// Return whether the bitmap marks `dmt_id` as supported.
+    #[must_use]
+    pub fn supports(&self, dmt_id: u8) -> bool {
+        bitmap_contains(&self.bitmap, dmt_id, 0x50)
+    }
+}
+
+/// DisplayID CTA-861 VIC presence bitmap (tag `0x08`).
+///
+/// The first eight payload bytes form a bitmap: bit `i`, counted from the least
+/// significant bit of each byte, marks CTA VIC `i + 1` as supported. This
+/// covers VICs 1–64; payload bytes beyond the eight-byte bitmap are preserved
+/// in [`Self::raw_tail`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdCtaVicTimings {
+    /// Presence bitmap bytes (at most eight).
+    pub bitmap: Vec<u8>,
+    /// Payload bytes beyond the eight-byte bitmap, preserved verbatim.
+    pub raw_tail: Vec<u8>,
+}
+
+impl DisplayIdCtaVicTimings {
+    /// Build a canonical eight-byte bitmap from CTA VIC codes.
+    ///
+    /// VICs outside `1..=64` cannot be represented by the block.
+    pub fn from_vics(vics: &[u8]) -> Result<Self, ExtensionWriteError> {
+        let mut bitmap = vec![0u8; 8];
+        for &vic in vics {
+            if !(1..=64).contains(&vic) {
+                return Err(ExtensionWriteError::InvalidDisplayIdVicCode { vic });
+            }
+            bitmap_set(&mut bitmap, vic);
+        }
+        Ok(Self {
+            bitmap,
+            raw_tail: Vec::new(),
+        })
+    }
+
+    /// Return the supported CTA VIC codes in ascending order.
+    #[must_use]
+    pub fn vics(&self) -> Vec<u8> {
+        bitmap_ids(&self.bitmap, 8)
+    }
+
+    /// Return whether the bitmap marks `vic` as supported.
+    #[must_use]
+    pub fn supports(&self, vic: u8) -> bool {
+        bitmap_contains(&self.bitmap, vic, 64)
+    }
+}
+
 /// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
 ///
 /// Each descriptor stores fixed refresh-rate bounds and the maximum
@@ -985,6 +1104,16 @@ pub enum DisplayIdDataBlockView {
     Type6Timing {
         /// Timing entries in source order.
         timings: Vec<DisplayIdType6Timing>,
+    },
+    /// DisplayID VESA DMT Standard Timing bitmap (Tag 0x07).
+    VesaDmtTimings {
+        /// Decoded presence bitmap.
+        timings: DisplayIdVesaDmtTimings,
+    },
+    /// DisplayID CTA-861 VIC presence bitmap (Tag 0x08).
+    CtaVicTimings {
+        /// Decoded presence bitmap.
+        timings: DisplayIdCtaVicTimings,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -1194,6 +1323,30 @@ pub enum ExtensionWriteError {
         /// Supplied tag.
         tag: u8,
     },
+    /// A VESA DMT timing bitmap exceeds the ten-byte defined range.
+    InvalidDisplayIdVesaDmtBitmapLength {
+        /// Supplied bitmap length.
+        length: usize,
+        /// Maximum representable bitmap length.
+        maximum: usize,
+    },
+    /// A DMT ID cannot be represented in a VESA DMT timing bitmap.
+    InvalidDisplayIdDmtId {
+        /// Supplied DMT ID.
+        id: u8,
+    },
+    /// A CTA VIC timing bitmap exceeds the eight-byte defined range.
+    InvalidDisplayIdCtaVicBitmapLength {
+        /// Supplied bitmap length.
+        length: usize,
+        /// Maximum representable bitmap length.
+        maximum: usize,
+    },
+    /// A CTA VIC cannot be represented in a CTA timing bitmap.
+    InvalidDisplayIdVicCode {
+        /// Supplied VIC.
+        vic: u8,
+    },
     /// A DisplayID Adaptive Sync block descriptor size is outside 6..=13 bytes.
     InvalidDisplayIdAdaptiveSyncSize {
         /// Derived descriptor size in bytes.
@@ -1399,6 +1552,22 @@ impl std::fmt::Display for ExtensionWriteError {
                     "DisplayID tag 0x{tag:02X} is not supported by this typed encoder"
                 )
             }
+            Self::InvalidDisplayIdVesaDmtBitmapLength { length, maximum } => write!(
+                f,
+                "DisplayID VESA DMT bitmap length {length} exceeds maximum {maximum}"
+            ),
+            Self::InvalidDisplayIdDmtId { id } => write!(
+                f,
+                "DMT ID 0x{id:02X} is not representable in a DisplayID VESA DMT bitmap"
+            ),
+            Self::InvalidDisplayIdCtaVicBitmapLength { length, maximum } => write!(
+                f,
+                "DisplayID CTA VIC bitmap length {length} exceeds maximum {maximum}"
+            ),
+            Self::InvalidDisplayIdVicCode { vic } => write!(
+                f,
+                "CTA VIC {vic} is not representable in a DisplayID CTA timing bitmap"
+            ),
             Self::InvalidDisplayIdAdaptiveSyncSize { size } => write!(
                 f,
                 "DisplayID Adaptive Sync descriptor size {size} is outside 6..=13 bytes"
@@ -1537,6 +1706,12 @@ impl DisplayIdDataBlock {
             0x13 => Ok(DisplayIdDataBlockView::Type6Timing {
                 timings: decode_type6_timings(self)?,
             }),
+            0x07 => Ok(DisplayIdDataBlockView::VesaDmtTimings {
+                timings: decode_vesa_dmt_timings(self),
+            }),
+            0x08 => Ok(DisplayIdDataBlockView::CtaVicTimings {
+                timings: decode_cta_vic_timings(self),
+            }),
             0x12 | 0x28 => Ok(DisplayIdDataBlockView::TiledDisplayTopology {
                 topology: decode_tiled_display_topology(self)?,
             }),
@@ -1583,6 +1758,8 @@ impl DisplayIdDataBlockView {
             Self::Type3Timing { .. } => 0x05,
             Self::Type5Timing { .. } => 0x11,
             Self::Type6Timing { .. } => 0x13,
+            Self::VesaDmtTimings { .. } => 0x07,
+            Self::CtaVicTimings { .. } => 0x08,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
             Self::VideoTimingRange1x { .. } => 0x09,
@@ -2194,6 +2371,56 @@ impl DisplayIdDataBlockView {
                 for (index, timing) in timings.iter().enumerate() {
                     payload.extend_from_slice(&encode_type6_timing(timing, index, tag)?);
                 }
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::VesaDmtTimings { timings } if tag == 0x07 => {
+                if timings.bitmap.len() > 10 {
+                    return Err(ExtensionWriteError::InvalidDisplayIdVesaDmtBitmapLength {
+                        length: timings.bitmap.len(),
+                        maximum: 10,
+                    });
+                }
+                let length = timings
+                    .bitmap
+                    .len()
+                    .checked_add(timings.raw_tail.len())
+                    .ok_or(ExtensionWriteError::DisplayIdPayloadTooLong {
+                        length: usize::MAX,
+                        maximum: MAX_DISPLAY_ID_PAYLOAD,
+                    })?;
+                check_display_id_payload_length(length)?;
+                let mut payload = Vec::with_capacity(length);
+                payload.extend_from_slice(&timings.bitmap);
+                payload.extend_from_slice(&timings.raw_tail);
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::CtaVicTimings { timings } if tag == 0x08 => {
+                if timings.bitmap.len() > 8 {
+                    return Err(ExtensionWriteError::InvalidDisplayIdCtaVicBitmapLength {
+                        length: timings.bitmap.len(),
+                        maximum: 8,
+                    });
+                }
+                let length = timings
+                    .bitmap
+                    .len()
+                    .checked_add(timings.raw_tail.len())
+                    .ok_or(ExtensionWriteError::DisplayIdPayloadTooLong {
+                        length: usize::MAX,
+                        maximum: MAX_DISPLAY_ID_PAYLOAD,
+                    })?;
+                check_display_id_payload_length(length)?;
+                let mut payload = Vec::with_capacity(length);
+                payload.extend_from_slice(&timings.bitmap);
+                payload.extend_from_slice(&timings.raw_tail);
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
@@ -3131,6 +3358,22 @@ fn decode_container_id(block: &DisplayIdDataBlock) -> Result<DisplayIdContainerI
     Ok(DisplayIdContainerId { id })
 }
 
+fn decode_vesa_dmt_timings(block: &DisplayIdDataBlock) -> DisplayIdVesaDmtTimings {
+    let split = block.payload.len().min(10);
+    DisplayIdVesaDmtTimings {
+        bitmap: block.payload[..split].to_vec(),
+        raw_tail: block.payload[split..].to_vec(),
+    }
+}
+
+fn decode_cta_vic_timings(block: &DisplayIdDataBlock) -> DisplayIdCtaVicTimings {
+    let split = block.payload.len().min(8);
+    DisplayIdCtaVicTimings {
+        bitmap: block.payload[..split].to_vec(),
+        raw_tail: block.payload[split..].to_vec(),
+    }
+}
+
 fn decode_adaptive_sync(
     block: &DisplayIdDataBlock,
 ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
@@ -3887,6 +4130,40 @@ impl EdidBlock {
         Ok(timings)
     }
 
+    /// Read all VESA DMT presence bitmaps from DisplayID extension blocks.
+    pub fn display_id_vesa_dmt_timings(
+        &self,
+    ) -> Result<Vec<DisplayIdVesaDmtTimings>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut bitmaps = Vec::new();
+        for block in blocks {
+            if block.tag != 0x07 {
+                continue;
+            }
+            if let DisplayIdDataBlockView::VesaDmtTimings { timings } = block.view()? {
+                bitmaps.push(timings);
+            }
+        }
+        Ok(bitmaps)
+    }
+
+    /// Read all CTA-861 VIC presence bitmaps from DisplayID extension blocks.
+    pub fn display_id_cta_vic_timings(
+        &self,
+    ) -> Result<Vec<DisplayIdCtaVicTimings>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut bitmaps = Vec::new();
+        for block in blocks {
+            if block.tag != 0x08 {
+                continue;
+            }
+            if let DisplayIdDataBlockView::CtaVicTimings { timings } = block.view()? {
+                bitmaps.push(timings);
+            }
+        }
+        Ok(bitmaps)
+    }
+
     /// Read detailed timings from this DisplayID extension block.
     pub fn display_id_detailed_timings(
         &self,
@@ -4352,11 +4629,12 @@ mod tests {
     use super::{
         CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
         CtaDataBlockView, CtaExtendedDataBlockView, CtaSpeakerAllocation, CtaVendorSpecificBlock,
-        CtaVideoCapability, CtaVideoMode, CtaY420Support, DisplayIdAspectRatio, DisplayIdDataBlock,
-        DisplayIdDataBlockView, DisplayIdDetailedTiming, DisplayIdDisplayParameters,
-        DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
-        DisplayIdInterfaceFeatures, DisplayIdProductIdentification, DisplayIdStereo3d,
-        DisplayIdTiledDisplayTopology, DisplayIdTypeXTiming, ExtensionError, ExtensionKind,
+        CtaVideoCapability, CtaVideoMode, CtaY420Support, DisplayIdAspectRatio,
+        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
+        DisplayIdDetailedTiming, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
+        DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
+        DisplayIdProductIdentification, DisplayIdStereo3d, DisplayIdTiledDisplayTopology,
+        DisplayIdTypeXTiming, DisplayIdVesaDmtTimings, ExtensionError, ExtensionKind,
         ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
@@ -5490,6 +5768,146 @@ mod tests {
             bad_container.view(),
             Err(ExtensionError::InvalidDisplayIdContainerIdLength { length: 15 })
         ));
+    }
+
+    #[test]
+    fn display_id_vesa_dmt_bitmap_roundtrip_and_queries() {
+        // Real-hardware VESA DMT bitmap from the VSP0ACE fixture: DMT IDs
+        // 0x1C, 0x23, 0x33, 0x3A, 0x45 (1280x800@60, 1280x1024@60,
+        // 1600x1200@60, 1680x1050@60, 1920x1200@60).
+        let payload = vec![0x00, 0x00, 0x00, 0x08, 0x04, 0x00, 0x04, 0x02, 0x10, 0x00];
+        let block = DisplayIdDataBlock {
+            tag: 0x07,
+            revision: 0,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::VesaDmtTimings { timings } = &view else {
+            panic!("expected VesaDmtTimings view");
+        };
+        assert_eq!(timings.ids(), vec![0x1C, 0x23, 0x33, 0x3A, 0x45]);
+        assert!(timings.supports(0x1C));
+        assert!(!timings.supports(0x1D));
+        assert!(!timings.supports(0));
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let built = DisplayIdVesaDmtTimings::from_ids(&[0x1C, 0x23]).unwrap();
+        assert_eq!(built.ids(), vec![0x1C, 0x23]);
+        assert_eq!(built.bitmap.len(), 10);
+        assert!(matches!(
+            DisplayIdVesaDmtTimings::from_ids(&[0]),
+            Err(ExtensionWriteError::InvalidDisplayIdDmtId { id: 0 })
+        ));
+        assert!(matches!(
+            DisplayIdVesaDmtTimings::from_ids(&[0x51]),
+            Err(ExtensionWriteError::InvalidDisplayIdDmtId { id: 0x51 })
+        ));
+        assert!(matches!(
+            DisplayIdDataBlockView::VesaDmtTimings {
+                timings: DisplayIdVesaDmtTimings {
+                    bitmap: vec![0; 11],
+                    raw_tail: Vec::new(),
+                },
+            }
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdVesaDmtBitmapLength {
+                length: 11,
+                maximum: 10,
+            })
+        ));
+
+        // Bytes beyond the ten-byte bitmap are preserved verbatim.
+        let mut extended = payload;
+        extended.extend_from_slice(&[0xAA, 0xBB]);
+        let tailed = DisplayIdDataBlock {
+            tag: 0x07,
+            revision: 0,
+            payload: extended.clone(),
+        };
+        let DisplayIdDataBlockView::VesaDmtTimings { timings } = tailed.view().unwrap() else {
+            panic!("expected VesaDmtTimings view");
+        };
+        assert_eq!(timings.bitmap.len(), 10);
+        assert_eq!(timings.raw_tail, vec![0xAA, 0xBB]);
+        assert_eq!(
+            DisplayIdDataBlockView::VesaDmtTimings { timings }
+                .to_data_block()
+                .unwrap()
+                .payload,
+            extended
+        );
+    }
+
+    #[test]
+    fn display_id_cta_vic_bitmap_roundtrip_and_queries() {
+        let payload = vec![0x03, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80];
+        let block = DisplayIdDataBlock {
+            tag: 0x08,
+            revision: 0,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::CtaVicTimings { timings } = &view else {
+            panic!("expected CtaVicTimings view");
+        };
+        assert_eq!(timings.vics(), vec![1, 2, 16, 64]);
+        assert!(timings.supports(1));
+        assert!(!timings.supports(3));
+        assert!(!timings.supports(0));
+        assert!(!timings.supports(65));
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let built = DisplayIdCtaVicTimings::from_vics(&[1, 64]).unwrap();
+        assert_eq!(built.vics(), vec![1, 64]);
+        assert_eq!(built.bitmap.len(), 8);
+        assert!(matches!(
+            DisplayIdCtaVicTimings::from_vics(&[0]),
+            Err(ExtensionWriteError::InvalidDisplayIdVicCode { vic: 0 })
+        ));
+        assert!(matches!(
+            DisplayIdCtaVicTimings::from_vics(&[65]),
+            Err(ExtensionWriteError::InvalidDisplayIdVicCode { vic: 65 })
+        ));
+        assert!(matches!(
+            DisplayIdDataBlockView::CtaVicTimings {
+                timings: DisplayIdCtaVicTimings {
+                    bitmap: vec![0; 9],
+                    raw_tail: Vec::new(),
+                },
+            }
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdCtaVicBitmapLength {
+                length: 9,
+                maximum: 8,
+            })
+        ));
+
+        // Bytes beyond the eight-byte bitmap are preserved verbatim.
+        let mut extended = payload;
+        extended.extend_from_slice(&[0xAA, 0xBB]);
+        let tailed = DisplayIdDataBlock {
+            tag: 0x08,
+            revision: 0,
+            payload: extended.clone(),
+        };
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&tailed))
+                .unwrap();
+        let bitmaps = did_block.display_id_cta_vic_timings().unwrap();
+        assert_eq!(bitmaps.len(), 1);
+        assert_eq!(bitmaps[0].bitmap, tailed.payload[..8].to_vec());
+        assert_eq!(bitmaps[0].raw_tail, vec![0xAA, 0xBB]);
+        assert_eq!(bitmaps[0].vics(), vec![1, 2, 16, 64]);
+        let DisplayIdDataBlockView::CtaVicTimings { timings } = tailed.view().unwrap() else {
+            panic!("expected CtaVicTimings view");
+        };
+        assert_eq!(
+            DisplayIdDataBlockView::CtaVicTimings { timings }
+                .to_data_block()
+                .unwrap()
+                .payload,
+            extended
+        );
     }
 
     #[test]

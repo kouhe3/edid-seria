@@ -104,6 +104,39 @@ fn display_capabilities_aggregates_cta_and_displayid_with_sources_and_vrr_confli
 }
 
 #[test]
+fn displayid_cta_vic_bitmap_aggregates_as_enumerated_vics() {
+    use edid_seria::{DisplayIdDataBlock, DisplayTiming};
+
+    let display_id = EdidBlock::from_display_id_data_blocks(
+        0x20,
+        2,
+        0,
+        &[DisplayIdDataBlock {
+            tag: 0x08,
+            revision: 0,
+            payload: vec![0x03, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80],
+        }],
+    )
+    .unwrap();
+    let edid = Edid {
+        base: EdidBlock::new_default(),
+        extensions: vec![display_id],
+    };
+    let caps = edid.display_capabilities();
+    let vics: Vec<u16> = caps
+        .timings
+        .iter()
+        .filter_map(|timing| match &timing.timing {
+            DisplayTiming::Enumerated(enumerated) if enumerated.code_type == 1 => {
+                Some(enumerated.code)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(vics, vec![1, 2, 16, 64]);
+}
+
+#[test]
 fn arbitrary_complete_bytes_never_panic_parser() {
     let mut state = 0x9E37_79B9u32;
     let mut next = move || {
