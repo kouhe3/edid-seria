@@ -1430,6 +1430,73 @@ pub struct DisplayIdDisplayDeviceData {
     pub response_time_white_to_black: bool,
 }
 
+/// DisplayID Interface Power Sequencing Data Block (Tag `0x0D`, 6 payload bytes).
+///
+/// T1 stores a minimum in 0.1 ms units and a maximum in 2 ms units. T2/T3
+/// store maxima in 2 ms units; T4/T5/T6 store minima in 10 ms units. Reserved
+/// bits in the payload are not represented and encode as zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdInterfacePowerSequencing {
+    /// T1 minimum in 0.1 ms units (0..=15).
+    pub t1_min_tenths_ms: u8,
+    /// T1 maximum in 2 ms units (0..=15).
+    pub t1_max_units_2ms: u8,
+    /// T2 maximum in 2 ms units (0..=63).
+    pub t2_max_units_2ms: u8,
+    /// T3 maximum in 2 ms units (0..=63).
+    pub t3_max_units_2ms: u8,
+    /// T4 minimum in 10 ms units (0..=127).
+    pub t4_min_units_10ms: u8,
+    /// T5 minimum in 10 ms units (0..=63).
+    pub t5_min_units_10ms: u8,
+    /// T6 minimum in 10 ms units (0..=63).
+    pub t6_min_units_10ms: u8,
+}
+
+impl DisplayIdInterfacePowerSequencing {
+    /// T1 minimum in microseconds.
+    #[must_use]
+    pub const fn t1_min_us(&self) -> u32 {
+        self.t1_min_tenths_ms as u32 * 100
+    }
+
+    /// T1 maximum in microseconds.
+    #[must_use]
+    pub const fn t1_max_us(&self) -> u32 {
+        self.t1_max_units_2ms as u32 * 2_000
+    }
+
+    /// T2 maximum in microseconds.
+    #[must_use]
+    pub const fn t2_max_us(&self) -> u32 {
+        self.t2_max_units_2ms as u32 * 2_000
+    }
+
+    /// T3 maximum in microseconds.
+    #[must_use]
+    pub const fn t3_max_us(&self) -> u32 {
+        self.t3_max_units_2ms as u32 * 2_000
+    }
+
+    /// T4 minimum in microseconds.
+    #[must_use]
+    pub const fn t4_min_us(&self) -> u32 {
+        self.t4_min_units_10ms as u32 * 10_000
+    }
+
+    /// T5 minimum in microseconds.
+    #[must_use]
+    pub const fn t5_min_us(&self) -> u32 {
+        self.t5_min_units_10ms as u32 * 10_000
+    }
+
+    /// T6 minimum in microseconds.
+    #[must_use]
+    pub const fn t6_min_us(&self) -> u32 {
+        self.t6_min_units_10ms as u32 * 10_000
+    }
+}
+
 /// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
 ///
 /// Each descriptor stores fixed refresh-rate bounds and the maximum
@@ -1583,6 +1650,11 @@ pub enum DisplayIdDataBlockView {
     DisplayDeviceData {
         /// Decoded display device fields.
         device: DisplayIdDisplayDeviceData,
+    },
+    /// DisplayID Interface Power Sequencing Data Block (Tag 0x0D).
+    InterfacePowerSequencing {
+        /// Decoded power-sequence ranges and minima.
+        sequencing: DisplayIdInterfacePowerSequencing,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -1874,6 +1946,15 @@ pub enum ExtensionWriteError {
         /// Maximum representable value.
         maximum: u32,
     },
+    /// A DisplayID Interface Power Sequencing field is out of its representable range.
+    InvalidDisplayIdPowerSequencingField {
+        /// Field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u8,
+        /// Maximum representable value.
+        maximum: u8,
+    },
     /// A DisplayID data-block layout cannot be re-read while re-ordering.
     InvalidDisplayIdLayout {
         /// Underlying read error.
@@ -2089,6 +2170,14 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "DisplayID display device field {field} value {value} exceeds maximum {maximum}"
             ),
+            Self::InvalidDisplayIdPowerSequencingField {
+                field,
+                value,
+                maximum,
+            } => write!(
+                f,
+                "DisplayID power sequencing field {field} value {value} exceeds maximum {maximum}"
+            ),
             Self::InvalidDisplayIdLayout { source } => {
                 write!(f, "DisplayID data-block layout is invalid: {source}")
             }
@@ -2204,6 +2293,9 @@ impl DisplayIdDataBlock {
             0x0C => Ok(DisplayIdDataBlockView::DisplayDeviceData {
                 device: decode_display_device_data(self)?,
             }),
+            0x0D => Ok(DisplayIdDataBlockView::InterfacePowerSequencing {
+                sequencing: decode_interface_power_sequencing(self)?,
+            }),
             0x12 | 0x28 => Ok(DisplayIdDataBlockView::TiledDisplayTopology {
                 topology: decode_tiled_display_topology(self)?,
             }),
@@ -2255,6 +2347,7 @@ impl DisplayIdDataBlockView {
             Self::CtaVicTimings { .. } => 0x08,
             Self::VendorSpecific { .. } => 0x7E,
             Self::DisplayDeviceData { .. } => 0x0C,
+            Self::InterfacePowerSequencing { .. } => 0x0D,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
             Self::VideoTimingRange1x { .. } => 0x09,
@@ -3004,6 +3097,39 @@ impl DisplayIdDataBlockView {
                 payload.push(
                     (u8::from(device.response_time_white_to_black) << 7) | device.response_time_ms,
                 );
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::InterfacePowerSequencing { sequencing } if tag == 0x0D => {
+                let check = |field: &'static str, value: u8, maximum: u8| {
+                    if value > maximum {
+                        Err(ExtensionWriteError::InvalidDisplayIdPowerSequencingField {
+                            field,
+                            value,
+                            maximum,
+                        })
+                    } else {
+                        Ok(())
+                    }
+                };
+                check("t1_min_tenths_ms", sequencing.t1_min_tenths_ms, 15)?;
+                check("t1_max_units_2ms", sequencing.t1_max_units_2ms, 15)?;
+                check("t2_max_units_2ms", sequencing.t2_max_units_2ms, 63)?;
+                check("t3_max_units_2ms", sequencing.t3_max_units_2ms, 63)?;
+                check("t4_min_units_10ms", sequencing.t4_min_units_10ms, 127)?;
+                check("t5_min_units_10ms", sequencing.t5_min_units_10ms, 63)?;
+                check("t6_min_units_10ms", sequencing.t6_min_units_10ms, 63)?;
+                let payload = vec![
+                    (sequencing.t1_min_tenths_ms << 4) | sequencing.t1_max_units_2ms,
+                    sequencing.t2_max_units_2ms,
+                    sequencing.t3_max_units_2ms,
+                    sequencing.t4_min_units_10ms,
+                    sequencing.t5_min_units_10ms,
+                    sequencing.t6_min_units_10ms,
+                ];
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
@@ -4017,6 +4143,26 @@ fn decode_display_device_data(
     })
 }
 
+fn decode_interface_power_sequencing(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdInterfacePowerSequencing, ExtensionError> {
+    if block.payload.len() != 6 {
+        return Err(ExtensionError::InvalidDisplayIdPowerSequencingLength {
+            length: block.payload.len(),
+        });
+    }
+    let bytes = &block.payload;
+    Ok(DisplayIdInterfacePowerSequencing {
+        t1_min_tenths_ms: bytes[0] >> 4,
+        t1_max_units_2ms: bytes[0] & 0x0F,
+        t2_max_units_2ms: bytes[1] & 0x3F,
+        t3_max_units_2ms: bytes[2] & 0x3F,
+        t4_min_units_10ms: bytes[3] & 0x7F,
+        t5_min_units_10ms: bytes[4] & 0x3F,
+        t6_min_units_10ms: bytes[5] & 0x3F,
+    })
+}
+
 fn decode_adaptive_sync(
     block: &DisplayIdDataBlock,
 ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
@@ -4148,6 +4294,11 @@ pub enum ExtensionError {
     },
     /// A DisplayID Display Device Data Block payload is not exactly 13 bytes.
     InvalidDisplayIdDisplayDeviceLength {
+        /// Actual payload length.
+        length: usize,
+    },
+    /// A DisplayID Interface Power Sequencing payload is not exactly 6 bytes.
+    InvalidDisplayIdPowerSequencingLength {
         /// Actual payload length.
         length: usize,
     },
@@ -4317,6 +4468,10 @@ impl std::fmt::Display for ExtensionError {
             Self::InvalidDisplayIdDisplayDeviceLength { length } => write!(
                 f,
                 "DisplayID Display Device payload length {length} is not 13 bytes"
+            ),
+            Self::InvalidDisplayIdPowerSequencingLength { length } => write!(
+                f,
+                "DisplayID power sequencing payload length {length} is not 6 bytes"
             ),
             Self::InvalidDisplayIdAdaptiveSyncRange {
                 min_refresh_hz,
@@ -4848,6 +5003,23 @@ impl EdidBlock {
             }
         }
         Ok(devices)
+    }
+
+    /// Read all Interface Power Sequencing Data Blocks (Tag `0x0D`).
+    pub fn display_id_interface_power_sequencing(
+        &self,
+    ) -> Result<Vec<DisplayIdInterfacePowerSequencing>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut sequences = Vec::new();
+        for block in blocks {
+            if block.tag != 0x0D {
+                continue;
+            }
+            if let DisplayIdDataBlockView::InterfacePowerSequencing { sequencing } = block.view()? {
+                sequences.push(sequencing);
+            }
+        }
+        Ok(sequences)
     }
 
     /// Read detailed timings from this DisplayID extension block.
@@ -6895,6 +7067,105 @@ mod tests {
             DisplayIdDataBlockView::DisplayDeviceData { device: invalid }.to_data_block(),
             Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
                 field: "response_time_ms",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn display_id_interface_power_sequencing_roundtrip_and_validation() {
+        let payload = vec![0x35, 0x2A, 0x0F, 0x0A, 0x14, 0x1E];
+        let block = DisplayIdDataBlock {
+            tag: 0x0D,
+            revision: 0,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::InterfacePowerSequencing { sequencing } = &view else {
+            panic!("expected InterfacePowerSequencing view");
+        };
+        assert_eq!(sequencing.t1_min_tenths_ms, 3);
+        assert_eq!(sequencing.t1_max_units_2ms, 5);
+        assert_eq!(sequencing.t2_max_units_2ms, 42);
+        assert_eq!(sequencing.t3_max_units_2ms, 15);
+        assert_eq!(sequencing.t4_min_units_10ms, 10);
+        assert_eq!(sequencing.t5_min_units_10ms, 20);
+        assert_eq!(sequencing.t6_min_units_10ms, 30);
+        assert_eq!(sequencing.t1_min_us(), 300);
+        assert_eq!(sequencing.t1_max_us(), 10_000);
+        assert_eq!(sequencing.t2_max_us(), 84_000);
+        assert_eq!(sequencing.t3_max_us(), 30_000);
+        assert_eq!(sequencing.t4_min_us(), 100_000);
+        assert_eq!(sequencing.t5_min_us(), 200_000);
+        assert_eq!(sequencing.t6_min_us(), 300_000);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let sequences = did_block.display_id_interface_power_sequencing().unwrap();
+        assert_eq!(sequences.len(), 1);
+        assert_eq!(sequences[0], *sequencing);
+
+        for length in [5usize, 7, 12] {
+            let bad = DisplayIdDataBlock {
+                tag: 0x0D,
+                revision: 0,
+                payload: vec![0; length],
+            };
+            assert!(matches!(
+                bad.view(),
+                Err(ExtensionError::InvalidDisplayIdPowerSequencingLength { length: actual })
+                    if actual == length
+            ));
+        }
+
+        let mut invalid = sequencing.clone();
+        invalid.t1_min_tenths_ms = 16;
+        assert!(matches!(
+            DisplayIdDataBlockView::InterfacePowerSequencing {
+                sequencing: invalid
+            }
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdPowerSequencingField {
+                field: "t1_min_tenths_ms",
+                value: 16,
+                maximum: 15,
+            })
+        ));
+        let mut invalid = sequencing.clone();
+        invalid.t2_max_units_2ms = 64;
+        assert!(matches!(
+            DisplayIdDataBlockView::InterfacePowerSequencing {
+                sequencing: invalid
+            }
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdPowerSequencingField {
+                field: "t2_max_units_2ms",
+                ..
+            })
+        ));
+        let mut invalid = sequencing.clone();
+        invalid.t4_min_units_10ms = 128;
+        assert!(matches!(
+            DisplayIdDataBlockView::InterfacePowerSequencing {
+                sequencing: invalid
+            }
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdPowerSequencingField {
+                field: "t4_min_units_10ms",
+                ..
+            })
+        ));
+        let mut invalid = sequencing.clone();
+        invalid.t6_min_units_10ms = 64;
+        assert!(matches!(
+            DisplayIdDataBlockView::InterfacePowerSequencing {
+                sequencing: invalid
+            }
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdPowerSequencingField {
+                field: "t6_min_units_10ms",
                 ..
             })
         ));

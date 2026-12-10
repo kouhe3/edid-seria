@@ -20,6 +20,11 @@ All notable changes to `edid-seria` are documented here.
   pitch, color depth, and response time; the `DisplayDeviceData` view, the
   `display_id_display_device_data` accessor, and a typed encoder. Reserved
   technology, operating-mode, and sub-pixel codes are preserved verbatim.
+- DisplayID Interface Power Sequencing Data Block (tag `0x0D`):
+  `DisplayIdInterfacePowerSequencing` with T1-T6 range/minimum units and
+  microsecond helpers, the `InterfacePowerSequencing` view, the
+  `display_id_interface_power_sequencing` accessor, and a typed encoder with
+  field-range validation.
 
 ## [0.6.0] - 2026-12-10
 
