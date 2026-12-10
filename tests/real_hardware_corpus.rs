@@ -98,6 +98,15 @@ const CORPUS: &[Case] = &[
         vrr_ranges: &[(48, 240)],
         eeodb: None,
     },
+    Case {
+        file: "linuxhw-apple-appae3a-13c3057226b7.bin",
+        extension_blocks: 2,
+        display_id_tags: &[0x29, 0x01, 0x7F, 0x12, 0x7E, 0x7E],
+        resolutions: &[(2560, 2880)],
+        timings: 1,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
 ];
 
 fn load(file: &str) -> Vec<u8> {
@@ -243,6 +252,53 @@ fn vsp_vesa_dmt_bitmap_is_typed_and_aggregated() {
         })
         .collect();
     assert_eq!(dmt_codes, vec![0x1C, 0x23, 0x33, 0x3A, 0x45]);
+}
+
+#[test]
+fn apple_vendor_blocks_preserve_oui_payload_and_revision() {
+    let edid = Edid::from_bytes(&load("linuxhw-apple-appae3a-13c3057226b7.bin")).unwrap();
+    let vendors: Vec<_> = edid
+        .extensions
+        .iter()
+        .flat_map(|extension| extension.display_id_vendor_specific().unwrap_or_default())
+        .collect();
+
+    assert_eq!(vendors.len(), 3);
+    assert_eq!(vendors[0].revision, 0x81);
+    assert_eq!(vendors[0].oui, [0x00, 0x10, 0xFA]);
+    assert_eq!(vendors[0].payload, [0x04, 0x01, 0x00, 0x00]);
+    assert_eq!(vendors[1].revision, 0);
+    assert_eq!(vendors[1].oui, [0x3A, 0x02, 0x92]);
+    assert_eq!(vendors[1].payload, [0x81, 0x00]);
+    assert_eq!(vendors[2].revision, 0);
+    assert_eq!(vendors[2].oui, [0x00, 0x10, 0xFA]);
+    assert_eq!(
+        vendors[2].payload,
+        [
+            0x05, 0x01, 0x01, 0x00, 0x60, 0xC0, 0xD2, 0xFF, 0x55, 0x00, 0x10, 0x00, 0x10
+        ]
+    );
+
+    // Typed re-encoding preserves the original tag, revision, OUI, and payload.
+    let display_id = edid
+        .extensions
+        .iter()
+        .find(|extension| extension.raw[0] == 0x70)
+        .unwrap();
+    let mut originals = 0;
+    for block in display_id.display_id_data_blocks().unwrap() {
+        if !matches!(block.tag, 0x7E | 0x7F) {
+            continue;
+        }
+        originals += 1;
+        let encoded = block
+            .view()
+            .unwrap()
+            .to_data_block_with_tag(block.tag)
+            .unwrap();
+        assert_eq!(encoded, block);
+    }
+    assert_eq!(originals, 3);
 }
 
 #[test]

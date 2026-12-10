@@ -971,6 +971,23 @@ impl DisplayIdCtaVicTimings {
     }
 }
 
+/// DisplayID vendor-specific data block (Tag `0x7E` in 2.0, Tag `0x7F` in 1.x).
+///
+/// The payload starts with a three-byte IEEE OUI in wire order, followed by
+/// vendor-defined bytes. Vendor semantics are not inferred; every byte after
+/// the OUI is preserved verbatim in [`Self::payload`]. OUI bytes are kept
+/// exactly as stored; some 1.x implementations write the Apple OUI in
+/// reverse order (`FA-10-00`), and this type does not rewrite them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdVendorSpecific {
+    /// Data-block revision byte exactly as stored.
+    pub revision: u8,
+    /// IEEE OUI bytes exactly as stored in the block.
+    pub oui: [u8; 3],
+    /// Vendor-defined payload bytes after the OUI.
+    pub payload: Vec<u8>,
+}
+
 /// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
 ///
 /// Each descriptor stores fixed refresh-rate bounds and the maximum
@@ -1114,6 +1131,11 @@ pub enum DisplayIdDataBlockView {
     CtaVicTimings {
         /// Decoded presence bitmap.
         timings: DisplayIdCtaVicTimings,
+    },
+    /// DisplayID vendor-specific data (Tag 0x7E in 2.0, Tag 0x7F in 1.x).
+    VendorSpecific {
+        /// Decoded OUI and vendor payload.
+        vendor: DisplayIdVendorSpecific,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -1712,6 +1734,9 @@ impl DisplayIdDataBlock {
             0x08 => Ok(DisplayIdDataBlockView::CtaVicTimings {
                 timings: decode_cta_vic_timings(self),
             }),
+            0x7E | 0x7F => Ok(DisplayIdDataBlockView::VendorSpecific {
+                vendor: decode_vendor_specific(self)?,
+            }),
             0x12 | 0x28 => Ok(DisplayIdDataBlockView::TiledDisplayTopology {
                 topology: decode_tiled_display_topology(self)?,
             }),
@@ -1732,7 +1757,8 @@ impl DisplayIdDataBlockView {
     /// Encode this typed view using its canonical DisplayID data-block tag.
     ///
     /// Use [`Self::to_data_block_with_tag`] when preserving the 1.x/2.x tag
-    /// distinction matters for Product, Parameters, or Timing views.
+    /// distinction matters for Product, Parameters, Timing, or Vendor-Specific
+    /// views.
     pub fn to_data_block(&self) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
         let tag = match self {
             Self::ProductIdentification { .. } => 0x00,
@@ -1760,6 +1786,7 @@ impl DisplayIdDataBlockView {
             Self::Type6Timing { .. } => 0x13,
             Self::VesaDmtTimings { .. } => 0x07,
             Self::CtaVicTimings { .. } => 0x08,
+            Self::VendorSpecific { .. } => 0x7E,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
             Self::VideoTimingRange1x { .. } => 0x09,
@@ -2424,6 +2451,23 @@ impl DisplayIdDataBlockView {
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
+                    payload,
+                })
+            }
+            Self::VendorSpecific { vendor } if matches!(tag, 0x7E | 0x7F) => {
+                let length = 3usize.checked_add(vendor.payload.len()).ok_or(
+                    ExtensionWriteError::DisplayIdPayloadTooLong {
+                        length: usize::MAX,
+                        maximum: MAX_DISPLAY_ID_PAYLOAD,
+                    },
+                )?;
+                check_display_id_payload_length(length)?;
+                let mut payload = Vec::with_capacity(length);
+                payload.extend_from_slice(&vendor.oui);
+                payload.extend_from_slice(&vendor.payload);
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: vendor.revision,
                     payload,
                 })
             }
@@ -3374,6 +3418,25 @@ fn decode_cta_vic_timings(block: &DisplayIdDataBlock) -> DisplayIdCtaVicTimings 
     }
 }
 
+fn decode_vendor_specific(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdVendorSpecific, ExtensionError> {
+    if block.payload.len() < 3 {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: block.payload.len(),
+            minimum: 3,
+            multiple: 0,
+        });
+    }
+    let oui = [block.payload[0], block.payload[1], block.payload[2]];
+    Ok(DisplayIdVendorSpecific {
+        revision: block.revision,
+        oui,
+        payload: block.payload[3..].to_vec(),
+    })
+}
+
 fn decode_adaptive_sync(
     block: &DisplayIdDataBlock,
 ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
@@ -4164,6 +4227,23 @@ impl EdidBlock {
         Ok(bitmaps)
     }
 
+    /// Read all vendor-specific data blocks (Tags `0x7E` and `0x7F`).
+    pub fn display_id_vendor_specific(
+        &self,
+    ) -> Result<Vec<DisplayIdVendorSpecific>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut vendors = Vec::new();
+        for block in blocks {
+            if !matches!(block.tag, 0x7E | 0x7F) {
+                continue;
+            }
+            if let DisplayIdDataBlockView::VendorSpecific { vendor } = block.view()? {
+                vendors.push(vendor);
+            }
+        }
+        Ok(vendors)
+    }
+
     /// Read detailed timings from this DisplayID extension block.
     pub fn display_id_detailed_timings(
         &self,
@@ -4634,8 +4714,8 @@ mod tests {
         DisplayIdDetailedTiming, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
         DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
         DisplayIdProductIdentification, DisplayIdStereo3d, DisplayIdTiledDisplayTopology,
-        DisplayIdTypeXTiming, DisplayIdVesaDmtTimings, ExtensionError, ExtensionKind,
-        ExtensionWriteError,
+        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, ExtensionError,
+        ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -5908,6 +5988,80 @@ mod tests {
                 .payload,
             extended
         );
+    }
+
+    #[test]
+    fn display_id_vendor_specific_preserves_oui_and_payload() {
+        // Apple OUI 00-10-FA in DisplayID wire order, followed by a vendor
+        // type/version header and opaque bytes.
+        let payload = vec![0x00, 0x10, 0xFA, 0x01, 0x02, 0xAA, 0xBB];
+        let block = DisplayIdDataBlock {
+            tag: 0x7F,
+            revision: 0x81,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::VendorSpecific { vendor } = &view else {
+            panic!("expected VendorSpecific view");
+        };
+        assert_eq!(vendor.revision, 0x81);
+        assert_eq!(vendor.oui, [0x00, 0x10, 0xFA]);
+        assert_eq!(vendor.payload, vec![0x01, 0x02, 0xAA, 0xBB]);
+        assert_eq!(view.to_data_block_with_tag(0x7F).unwrap(), block);
+        let canonical = view.to_data_block().unwrap();
+        assert_eq!(canonical.tag, 0x7E);
+        assert_eq!(canonical.payload, payload);
+
+        // An OUI-only payload is valid.
+        let oui_only = DisplayIdDataBlock {
+            tag: 0x7E,
+            revision: 0,
+            payload: vec![0x3A, 0x02, 0x92],
+        };
+        let DisplayIdDataBlockView::VendorSpecific { vendor } = oui_only.view().unwrap() else {
+            panic!("expected VendorSpecific view");
+        };
+        assert_eq!(vendor.revision, 0);
+        assert_eq!(vendor.oui, [0x3A, 0x02, 0x92]);
+        assert!(vendor.payload.is_empty());
+
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let vendors = did_block.display_id_vendor_specific().unwrap();
+        assert_eq!(vendors.len(), 1);
+        assert_eq!(vendors[0].oui, [0x00, 0x10, 0xFA]);
+        assert_eq!(vendors[0].payload, vec![0x01, 0x02, 0xAA, 0xBB]);
+
+        let short = DisplayIdDataBlock {
+            tag: 0x7F,
+            revision: 0,
+            payload: vec![0x00, 0x10],
+        };
+        assert!(matches!(
+            short.view(),
+            Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: 0x7F,
+                length: 2,
+                minimum: 3,
+                multiple: 0,
+            })
+        ));
+
+        let too_long = DisplayIdDataBlockView::VendorSpecific {
+            vendor: DisplayIdVendorSpecific {
+                revision: 0,
+                oui: [0x00, 0x10, 0xFA],
+                payload: vec![0; 119],
+            },
+        };
+        assert!(matches!(
+            too_long.to_data_block(),
+            Err(ExtensionWriteError::DisplayIdPayloadTooLong {
+                length: 122,
+                maximum: 121,
+            })
+        ));
     }
 
     #[test]

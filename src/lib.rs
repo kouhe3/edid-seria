@@ -39,7 +39,7 @@ pub use extensions::{
     DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures, DisplayIdOrdering,
     DisplayIdProductIdentification, DisplayIdStereo3d, DisplayIdTiledDisplayTopology,
     DisplayIdType2Timing, DisplayIdType3Timing, DisplayIdType5Timing, DisplayIdType6SizeInfo,
-    DisplayIdType6Timing, DisplayIdTypeXTiming, DisplayIdVesaDmtTimings,
+    DisplayIdType6Timing, DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
     DisplayIdVideoTimingRangeLimits, ExtensionError, ExtensionKind, ExtensionWriteError,
 };
 pub use metadata::{

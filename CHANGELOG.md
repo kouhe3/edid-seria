@@ -4,6 +4,17 @@ All notable changes to `edid-seria` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- DisplayID vendor-specific data blocks (tag `0x7E` in 2.0, tag `0x7F` in
+  1.x): `DisplayIdVendorSpecific` with the block revision, verbatim OUI
+  bytes, and vendor payload; the `VendorSpecific` data-block view, the
+  `display_id_vendor_specific` accessor, and a typed encoder that preserves
+  the original tag, revision, OUI, and payload bytes.
+- Real-hardware corpus fixture from an Apple display covering both
+  vendor-specific tags, VESA and Apple OUIs, and the reversed Apple OUI
+  ordering found in most 1.x samples.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added
