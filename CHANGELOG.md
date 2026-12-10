@@ -14,6 +14,12 @@ All notable changes to `edid-seria` are documented here.
 - Real-hardware corpus fixture from an Apple display covering both
   vendor-specific tags, VESA and Apple OUIs, and the reversed Apple OUI
   ordering found in most 1.x samples.
+- DisplayID Display Device Data Block (tag `0x0C`):
+  `DisplayIdDisplayDeviceData` with typed technology, operating mode,
+  orientation/rotation/scan fields, sub-pixel layout, native pixel format,
+  pitch, color depth, and response time; the `DisplayDeviceData` view, the
+  `display_id_display_device_data` accessor, and a typed encoder. Reserved
+  technology, operating-mode, and sub-pixel codes are preserved verbatim.
 
 ## [0.6.0] - 2026-12-10
 

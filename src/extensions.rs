@@ -988,6 +988,448 @@ pub struct DisplayIdVendorSpecific {
     pub payload: Vec<u8>,
 }
 
+/// Display technology code of a DisplayID Display Device Data Block (tag `0x0C`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdDeviceTechnology {
+    /// Monochrome CRT.
+    MonochromeCrt,
+    /// Standard tricolor CRT.
+    StandardTricolorCrt,
+    /// Other or undefined CRT.
+    OtherCrt,
+    /// Passive-matrix TN.
+    PassiveMatrixTn,
+    /// Passive-matrix cholesteric LC.
+    PassiveMatrixCholestericLc,
+    /// Passive-matrix ferroelectric LC.
+    PassiveMatrixFerroelectricLc,
+    /// Other passive-matrix LC type.
+    OtherPassiveMatrixLc,
+    /// Active-matrix TN.
+    ActiveMatrixTn,
+    /// Active-matrix IPS (all types).
+    ActiveMatrixIps,
+    /// Active-matrix VA (all types).
+    ActiveMatrixVa,
+    /// Active-matrix OCB.
+    ActiveMatrixOcb,
+    /// Active-matrix ferroelectric.
+    ActiveMatrixFerroelectric,
+    /// Other liquid-crystal type.
+    OtherLiquidCrystal,
+    /// DC plasma.
+    DcPlasma,
+    /// AC plasma.
+    AcPlasma,
+    /// Electroluminescent, except OEL/OLED.
+    Electroluminescent,
+    /// Inorganic LED.
+    InorganicLed,
+    /// Organic LED / OEL.
+    OrganicLed,
+    /// FED or similar cold-cathode phosphor-based type.
+    FieldEmission,
+    /// Electrophoretic.
+    Electrophoretic,
+    /// Electrochromic.
+    Electrochromic,
+    /// Electromechanical.
+    Electromechanical,
+    /// Electrowetting.
+    Electrowetting,
+    /// Other type not defined by the specification.
+    Other,
+    /// Reserved code, preserved verbatim.
+    Reserved(u8),
+}
+
+impl DisplayIdDeviceTechnology {
+    const fn from_byte(value: u8) -> Self {
+        match value {
+            0x00 => Self::MonochromeCrt,
+            0x01 => Self::StandardTricolorCrt,
+            0x02 => Self::OtherCrt,
+            0x10 => Self::PassiveMatrixTn,
+            0x11 => Self::PassiveMatrixCholestericLc,
+            0x12 => Self::PassiveMatrixFerroelectricLc,
+            0x13 => Self::OtherPassiveMatrixLc,
+            0x14 => Self::ActiveMatrixTn,
+            0x15 => Self::ActiveMatrixIps,
+            0x16 => Self::ActiveMatrixVa,
+            0x17 => Self::ActiveMatrixOcb,
+            0x18 => Self::ActiveMatrixFerroelectric,
+            0x1F => Self::OtherLiquidCrystal,
+            0x20 => Self::DcPlasma,
+            0x21 => Self::AcPlasma,
+            0x30..=0x3F => Self::Electroluminescent,
+            0x40..=0x4F => Self::InorganicLed,
+            0x50..=0x5F => Self::OrganicLed,
+            0x60..=0x6F => Self::FieldEmission,
+            0x70..=0x7F => Self::Electrophoretic,
+            0x80..=0x8F => Self::Electrochromic,
+            0x90..=0x9F => Self::Electromechanical,
+            0xA0..=0xAF => Self::Electrowetting,
+            0xF0..=0xFF => Self::Other,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_byte(self) -> u8 {
+        match self {
+            Self::MonochromeCrt => 0x00,
+            Self::StandardTricolorCrt => 0x01,
+            Self::OtherCrt => 0x02,
+            Self::PassiveMatrixTn => 0x10,
+            Self::PassiveMatrixCholestericLc => 0x11,
+            Self::PassiveMatrixFerroelectricLc => 0x12,
+            Self::OtherPassiveMatrixLc => 0x13,
+            Self::ActiveMatrixTn => 0x14,
+            Self::ActiveMatrixIps => 0x15,
+            Self::ActiveMatrixVa => 0x16,
+            Self::ActiveMatrixOcb => 0x17,
+            Self::ActiveMatrixFerroelectric => 0x18,
+            Self::OtherLiquidCrystal => 0x1F,
+            Self::DcPlasma => 0x20,
+            Self::AcPlasma => 0x21,
+            Self::Electroluminescent => 0x30,
+            Self::InorganicLed => 0x40,
+            Self::OrganicLed => 0x50,
+            Self::FieldEmission => 0x60,
+            Self::Electrophoretic => 0x70,
+            Self::Electrochromic => 0x80,
+            Self::Electromechanical => 0x90,
+            Self::Electrowetting => 0xA0,
+            Self::Other => 0xF0,
+            Self::Reserved(value) => value,
+        }
+    }
+}
+
+/// Display operating mode of a DisplayID Display Device Data Block (byte 1 bits 7:4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdOperatingMode {
+    /// Direct-view reflective, ambient light.
+    DirectViewReflectiveAmbient,
+    /// Direct-view reflective, ambient light, also has a light source.
+    DirectViewReflectiveAmbientWithLight,
+    /// Direct-view reflective, uses a light source.
+    DirectViewReflectiveLight,
+    /// Direct-view transmissive, ambient light.
+    DirectViewTransmissiveAmbient,
+    /// Direct-view transmissive, ambient light, also has a light source.
+    DirectViewTransmissiveAmbientWithLight,
+    /// Direct-view transmissive, uses a light source.
+    DirectViewTransmissiveLight,
+    /// Direct-view emissive.
+    DirectViewEmissive,
+    /// Direct-view transflective, backlight off by default.
+    DirectViewTransflectiveBacklightOff,
+    /// Direct-view transflective, backlight on by default.
+    DirectViewTransflectiveBacklightOn,
+    /// Transparent display, ambient light.
+    TransparentAmbient,
+    /// Transparent emissive display.
+    TransparentEmissive,
+    /// Projection device using a reflective light modulator.
+    ProjectionReflective,
+    /// Projection device using a transmissive light modulator.
+    ProjectionTransmissive,
+    /// Projection device using an emissive image transducer.
+    ProjectionEmissive,
+    /// Reserved code, preserved verbatim.
+    Reserved(u8),
+}
+
+impl DisplayIdOperatingMode {
+    const fn from_nibble(value: u8) -> Self {
+        match value & 0x0F {
+            0x0 => Self::DirectViewReflectiveAmbient,
+            0x1 => Self::DirectViewReflectiveAmbientWithLight,
+            0x2 => Self::DirectViewReflectiveLight,
+            0x3 => Self::DirectViewTransmissiveAmbient,
+            0x4 => Self::DirectViewTransmissiveAmbientWithLight,
+            0x5 => Self::DirectViewTransmissiveLight,
+            0x6 => Self::DirectViewEmissive,
+            0x7 => Self::DirectViewTransflectiveBacklightOff,
+            0x8 => Self::DirectViewTransflectiveBacklightOn,
+            0x9 => Self::TransparentAmbient,
+            0xA => Self::TransparentEmissive,
+            0xB => Self::ProjectionReflective,
+            0xC => Self::ProjectionTransmissive,
+            0xD => Self::ProjectionEmissive,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_nibble(self) -> u8 {
+        match self {
+            Self::DirectViewReflectiveAmbient => 0x0,
+            Self::DirectViewReflectiveAmbientWithLight => 0x1,
+            Self::DirectViewReflectiveLight => 0x2,
+            Self::DirectViewTransmissiveAmbient => 0x3,
+            Self::DirectViewTransmissiveAmbientWithLight => 0x4,
+            Self::DirectViewTransmissiveLight => 0x5,
+            Self::DirectViewEmissive => 0x6,
+            Self::DirectViewTransflectiveBacklightOff => 0x7,
+            Self::DirectViewTransflectiveBacklightOn => 0x8,
+            Self::TransparentAmbient => 0x9,
+            Self::TransparentEmissive => 0xA,
+            Self::ProjectionReflective => 0xB,
+            Self::ProjectionTransmissive => 0xC,
+            Self::ProjectionEmissive => 0xD,
+            Self::Reserved(value) => value & 0x0F,
+        }
+    }
+}
+
+/// Default orientation of a DisplayID Display Device Data Block (byte 7 bits 7:6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdDefaultOrientation {
+    /// Landscape.
+    Landscape,
+    /// Portrait.
+    Portrait,
+    /// Not fixed.
+    NotFixed,
+    /// Undefined.
+    Undefined,
+}
+
+impl DisplayIdDefaultOrientation {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::Landscape,
+            1 => Self::Portrait,
+            2 => Self::NotFixed,
+            _ => Self::Undefined,
+        }
+    }
+
+    const fn bits(self) -> u8 {
+        match self {
+            Self::Landscape => 0,
+            Self::Portrait => 1,
+            Self::NotFixed => 2,
+            Self::Undefined => 3,
+        }
+    }
+}
+
+/// Rotation capability of a DisplayID Display Device Data Block (byte 7 bits 5:4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdRotationCapability {
+    /// Rotation is not supported.
+    None,
+    /// Can rotate 90 degrees clockwise.
+    Clockwise90,
+    /// Can rotate 90 degrees counterclockwise.
+    CounterClockwise90,
+    /// Can rotate 90 degrees in either direction.
+    EitherDirection,
+}
+
+impl DisplayIdRotationCapability {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::None,
+            1 => Self::Clockwise90,
+            2 => Self::CounterClockwise90,
+            _ => Self::EitherDirection,
+        }
+    }
+
+    const fn bits(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Clockwise90 => 1,
+            Self::CounterClockwise90 => 2,
+            Self::EitherDirection => 3,
+        }
+    }
+}
+
+/// Zero-pixel location of a DisplayID Display Device Data Block (byte 7 bits 3:2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdZeroPixelLocation {
+    /// Upper left.
+    UpperLeft,
+    /// Upper right.
+    UpperRight,
+    /// Lower left.
+    LowerLeft,
+    /// Lower right.
+    LowerRight,
+}
+
+impl DisplayIdZeroPixelLocation {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::UpperLeft,
+            1 => Self::UpperRight,
+            2 => Self::LowerLeft,
+            _ => Self::LowerRight,
+        }
+    }
+
+    const fn bits(self) -> u8 {
+        match self {
+            Self::UpperLeft => 0,
+            Self::UpperRight => 1,
+            Self::LowerLeft => 2,
+            Self::LowerRight => 3,
+        }
+    }
+}
+
+/// Scan direction of a DisplayID Display Device Data Block (byte 7 bits 1:0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdScanDirection {
+    /// Not defined.
+    NotDefined,
+    /// Fast scan on the major (long) axis, slow scan on the minor axis.
+    MajorAxisFast,
+    /// Fast scan on the minor (short) axis, slow scan on the major axis.
+    MinorAxisFast,
+    /// Reserved value `0x03`.
+    Reserved,
+}
+
+impl DisplayIdScanDirection {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::NotDefined,
+            1 => Self::MajorAxisFast,
+            2 => Self::MinorAxisFast,
+            _ => Self::Reserved,
+        }
+    }
+
+    const fn bits(self) -> u8 {
+        match self {
+            Self::NotDefined => 0,
+            Self::MajorAxisFast => 1,
+            Self::MinorAxisFast => 2,
+            Self::Reserved => 3,
+        }
+    }
+}
+
+/// Sub-pixel layout of a DisplayID Display Device Data Block (byte 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdSubpixelLayout {
+    /// Not defined.
+    NotDefined,
+    /// RGB vertical stripes.
+    RgbVerticalStripes,
+    /// RGB horizontal stripes.
+    RgbHorizontalStripes,
+    /// Vertical stripes using primary order.
+    PrimaryOrderVerticalStripes,
+    /// Horizontal stripes using primary order.
+    PrimaryOrderHorizontalStripes,
+    /// Quad sub-pixels, red at top left.
+    QuadRedTopLeft,
+    /// Quad sub-pixels, red at bottom left.
+    QuadRedBottomLeft,
+    /// Delta (triad) RGB sub-pixels.
+    DeltaTriad,
+    /// Mosaic.
+    Mosaic,
+    /// Quad sub-pixels, RGB plus one additional color.
+    QuadPlusOneColor,
+    /// Five sub-pixels, RGB plus two additional colors.
+    FiveSubpixels,
+    /// Six sub-pixels, RGB plus three additional colors.
+    SixSubpixels,
+    /// Clairvoyante PenTile Matrix layout.
+    PenTile,
+    /// Reserved code, preserved verbatim.
+    Reserved(u8),
+}
+
+impl DisplayIdSubpixelLayout {
+    const fn from_byte(value: u8) -> Self {
+        match value {
+            0x00 => Self::NotDefined,
+            0x01 => Self::RgbVerticalStripes,
+            0x02 => Self::RgbHorizontalStripes,
+            0x03 => Self::PrimaryOrderVerticalStripes,
+            0x04 => Self::PrimaryOrderHorizontalStripes,
+            0x05 => Self::QuadRedTopLeft,
+            0x06 => Self::QuadRedBottomLeft,
+            0x07 => Self::DeltaTriad,
+            0x08 => Self::Mosaic,
+            0x09 => Self::QuadPlusOneColor,
+            0x0A => Self::FiveSubpixels,
+            0x0B => Self::SixSubpixels,
+            0x0C => Self::PenTile,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_byte(self) -> u8 {
+        match self {
+            Self::NotDefined => 0x00,
+            Self::RgbVerticalStripes => 0x01,
+            Self::RgbHorizontalStripes => 0x02,
+            Self::PrimaryOrderVerticalStripes => 0x03,
+            Self::PrimaryOrderHorizontalStripes => 0x04,
+            Self::QuadRedTopLeft => 0x05,
+            Self::QuadRedBottomLeft => 0x06,
+            Self::DeltaTriad => 0x07,
+            Self::Mosaic => 0x08,
+            Self::QuadPlusOneColor => 0x09,
+            Self::FiveSubpixels => 0x0A,
+            Self::SixSubpixels => 0x0B,
+            Self::PenTile => 0x0C,
+            Self::Reserved(value) => value,
+        }
+    }
+}
+
+/// DisplayID Display Device Data Block (Tag `0x0C`, 13 payload bytes).
+///
+/// Native pixel counts use `0` for "not defined"; nonzero values are stored as
+/// one less than the actual count on the wire and are decoded to the actual
+/// pixel count here. Dot/pixel pitch is stored in hundredths of a millimetre.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdDisplayDeviceData {
+    /// Display technology (byte 0).
+    pub technology: DisplayIdDeviceTechnology,
+    /// Operating mode (byte 1 bits 7:4).
+    pub operating_mode: DisplayIdOperatingMode,
+    /// Backlight may be switched on and off (byte 1 bit 3).
+    pub backlight_switchable: bool,
+    /// Backlight intensity can be controlled (byte 1 bit 2).
+    pub backlight_controllable: bool,
+    /// Native horizontal pixels (`0` = not defined, otherwise 1..=65536).
+    pub native_horizontal_pixels: u32,
+    /// Native vertical pixels (`0` = not defined, otherwise 1..=65536).
+    pub native_vertical_pixels: u32,
+    /// Aspect ratio times 100 (byte 5 plus 100; 100 = 1.00).
+    pub aspect_ratio_x100: u16,
+    /// Default orientation (byte 7 bits 7:6).
+    pub default_orientation: DisplayIdDefaultOrientation,
+    /// Rotation capability (byte 7 bits 5:4).
+    pub rotation_capability: DisplayIdRotationCapability,
+    /// Zero-pixel location (byte 7 bits 3:2).
+    pub zero_pixel_location: DisplayIdZeroPixelLocation,
+    /// Scan direction (byte 7 bits 1:0).
+    pub scan_direction: DisplayIdScanDirection,
+    /// Sub-pixel layout (byte 8).
+    pub subpixel_layout: DisplayIdSubpixelLayout,
+    /// Horizontal dot/pixel pitch in hundredths of a millimetre (byte 9).
+    pub horizontal_pitch_hundredths_mm: u8,
+    /// Vertical dot/pixel pitch in hundredths of a millimetre (byte 10).
+    pub vertical_pitch_hundredths_mm: u8,
+    /// Color bit depth (byte 11 low nibble; `0` = not defined).
+    pub color_bit_depth: u8,
+    /// Response time in milliseconds (byte 12 bits 6:0).
+    pub response_time_ms: u8,
+    /// Whether the response time is measured white-to-black (byte 12 bit 7).
+    pub response_time_white_to_black: bool,
+}
+
 /// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
 ///
 /// Each descriptor stores fixed refresh-rate bounds and the maximum
@@ -1136,6 +1578,11 @@ pub enum DisplayIdDataBlockView {
     VendorSpecific {
         /// Decoded OUI and vendor payload.
         vendor: DisplayIdVendorSpecific,
+    },
+    /// DisplayID Display Device Data Block (Tag 0x0C).
+    DisplayDeviceData {
+        /// Decoded display device fields.
+        device: DisplayIdDisplayDeviceData,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -1418,6 +1865,15 @@ pub enum ExtensionWriteError {
         /// Maximum representable value.
         maximum: u32,
     },
+    /// A DisplayID Display Device Data Block field is out of its representable range.
+    InvalidDisplayIdDisplayDeviceField {
+        /// Field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u32,
+        /// Maximum representable value.
+        maximum: u32,
+    },
     /// A DisplayID data-block layout cannot be re-read while re-ordering.
     InvalidDisplayIdLayout {
         /// Underlying read error.
@@ -1625,6 +2081,14 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "DisplayID product-identification field {field} value {value} exceeds maximum {maximum}"
             ),
+            Self::InvalidDisplayIdDisplayDeviceField {
+                field,
+                value,
+                maximum,
+            } => write!(
+                f,
+                "DisplayID display device field {field} value {value} exceeds maximum {maximum}"
+            ),
             Self::InvalidDisplayIdLayout { source } => {
                 write!(f, "DisplayID data-block layout is invalid: {source}")
             }
@@ -1737,6 +2201,9 @@ impl DisplayIdDataBlock {
             0x7E | 0x7F => Ok(DisplayIdDataBlockView::VendorSpecific {
                 vendor: decode_vendor_specific(self)?,
             }),
+            0x0C => Ok(DisplayIdDataBlockView::DisplayDeviceData {
+                device: decode_display_device_data(self)?,
+            }),
             0x12 | 0x28 => Ok(DisplayIdDataBlockView::TiledDisplayTopology {
                 topology: decode_tiled_display_topology(self)?,
             }),
@@ -1787,6 +2254,7 @@ impl DisplayIdDataBlockView {
             Self::VesaDmtTimings { .. } => 0x07,
             Self::CtaVicTimings { .. } => 0x08,
             Self::VendorSpecific { .. } => 0x7E,
+            Self::DisplayDeviceData { .. } => 0x0C,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
             Self::VideoTimingRange1x { .. } => 0x09,
@@ -2468,6 +2936,77 @@ impl DisplayIdDataBlockView {
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: vendor.revision,
+                    payload,
+                })
+            }
+            Self::DisplayDeviceData { device } if tag == 0x0C => {
+                let native_horizontal = match device.native_horizontal_pixels {
+                    0 => 0u16,
+                    value @ 1..=65_536 => (value - 1) as u16,
+                    value => {
+                        return Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                            field: "native_horizontal_pixels",
+                            value,
+                            maximum: 65_536,
+                        });
+                    }
+                };
+                let native_vertical = match device.native_vertical_pixels {
+                    0 => 0u16,
+                    value @ 1..=65_536 => (value - 1) as u16,
+                    value => {
+                        return Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                            field: "native_vertical_pixels",
+                            value,
+                            maximum: 65_536,
+                        });
+                    }
+                };
+                if !(100..=355).contains(&device.aspect_ratio_x100) {
+                    return Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                        field: "aspect_ratio_x100",
+                        value: u32::from(device.aspect_ratio_x100),
+                        maximum: 355,
+                    });
+                }
+                if device.color_bit_depth > 15 {
+                    return Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                        field: "color_bit_depth",
+                        value: u32::from(device.color_bit_depth),
+                        maximum: 15,
+                    });
+                }
+                if device.response_time_ms > 127 {
+                    return Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                        field: "response_time_ms",
+                        value: u32::from(device.response_time_ms),
+                        maximum: 127,
+                    });
+                }
+                let mode = (device.operating_mode.to_nibble() << 4)
+                    | (u8::from(device.backlight_switchable) << 3)
+                    | (u8::from(device.backlight_controllable) << 2);
+                let flags = (device.default_orientation.bits() << 6)
+                    | (device.rotation_capability.bits() << 4)
+                    | (device.zero_pixel_location.bits() << 2)
+                    | device.scan_direction.bits();
+                let mut payload = Vec::with_capacity(13);
+                payload.push(device.technology.to_byte());
+                payload.push(mode);
+                payload.extend_from_slice(&native_horizontal.to_le_bytes());
+                payload.extend_from_slice(&native_vertical.to_le_bytes());
+                payload.push((device.aspect_ratio_x100 - 100) as u8);
+                payload.push(flags);
+                payload.push(device.subpixel_layout.to_byte());
+                payload.push(device.horizontal_pitch_hundredths_mm);
+                payload.push(device.vertical_pitch_hundredths_mm);
+                payload.push(device.color_bit_depth);
+                payload.push(
+                    (u8::from(device.response_time_white_to_black) << 7) | device.response_time_ms,
+                );
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
                     payload,
                 })
             }
@@ -3437,6 +3976,47 @@ fn decode_vendor_specific(
     })
 }
 
+fn decode_display_device_data(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdDisplayDeviceData, ExtensionError> {
+    if block.payload.len() != 13 {
+        return Err(ExtensionError::InvalidDisplayIdDisplayDeviceLength {
+            length: block.payload.len(),
+        });
+    }
+    let bytes = &block.payload;
+    let native_horizontal = u16::from_le_bytes([bytes[2], bytes[3]]);
+    let native_vertical = u16::from_le_bytes([bytes[4], bytes[5]]);
+    let flags = bytes[7];
+    Ok(DisplayIdDisplayDeviceData {
+        technology: DisplayIdDeviceTechnology::from_byte(bytes[0]),
+        operating_mode: DisplayIdOperatingMode::from_nibble(bytes[1] >> 4),
+        backlight_switchable: bytes[1] & 0x08 != 0,
+        backlight_controllable: bytes[1] & 0x04 != 0,
+        native_horizontal_pixels: if native_horizontal == 0 {
+            0
+        } else {
+            u32::from(native_horizontal) + 1
+        },
+        native_vertical_pixels: if native_vertical == 0 {
+            0
+        } else {
+            u32::from(native_vertical) + 1
+        },
+        aspect_ratio_x100: 100 + u16::from(bytes[6]),
+        default_orientation: DisplayIdDefaultOrientation::from_bits(flags >> 6),
+        rotation_capability: DisplayIdRotationCapability::from_bits((flags >> 4) & 0x03),
+        zero_pixel_location: DisplayIdZeroPixelLocation::from_bits((flags >> 2) & 0x03),
+        scan_direction: DisplayIdScanDirection::from_bits(flags & 0x03),
+        subpixel_layout: DisplayIdSubpixelLayout::from_byte(bytes[8]),
+        horizontal_pitch_hundredths_mm: bytes[9],
+        vertical_pitch_hundredths_mm: bytes[10],
+        color_bit_depth: bytes[11] & 0x0F,
+        response_time_ms: bytes[12] & 0x7F,
+        response_time_white_to_black: bytes[12] & 0x80 != 0,
+    })
+}
+
 fn decode_adaptive_sync(
     block: &DisplayIdDataBlock,
 ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
@@ -3563,6 +4143,11 @@ pub enum ExtensionError {
     },
     /// A DisplayID ContainerID payload is not exactly 16 bytes.
     InvalidDisplayIdContainerIdLength {
+        /// Actual payload length.
+        length: usize,
+    },
+    /// A DisplayID Display Device Data Block payload is not exactly 13 bytes.
+    InvalidDisplayIdDisplayDeviceLength {
         /// Actual payload length.
         length: usize,
     },
@@ -3728,6 +4313,10 @@ impl std::fmt::Display for ExtensionError {
             Self::InvalidDisplayIdContainerIdLength { length } => write!(
                 f,
                 "DisplayID ContainerID payload length {length} is not 16 bytes"
+            ),
+            Self::InvalidDisplayIdDisplayDeviceLength { length } => write!(
+                f,
+                "DisplayID Display Device payload length {length} is not 13 bytes"
             ),
             Self::InvalidDisplayIdAdaptiveSyncRange {
                 min_refresh_hz,
@@ -4244,6 +4833,23 @@ impl EdidBlock {
         Ok(vendors)
     }
 
+    /// Read all Display Device Data Blocks (Tag `0x0C`).
+    pub fn display_id_display_device_data(
+        &self,
+    ) -> Result<Vec<DisplayIdDisplayDeviceData>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut devices = Vec::new();
+        for block in blocks {
+            if block.tag != 0x0C {
+                continue;
+            }
+            if let DisplayIdDataBlockView::DisplayDeviceData { device } = block.view()? {
+                devices.push(device);
+            }
+        }
+        Ok(devices)
+    }
+
     /// Read detailed timings from this DisplayID extension block.
     pub fn display_id_detailed_timings(
         &self,
@@ -4711,11 +5317,14 @@ mod tests {
         CtaDataBlockView, CtaExtendedDataBlockView, CtaSpeakerAllocation, CtaVendorSpecificBlock,
         CtaVideoCapability, CtaVideoMode, CtaY420Support, DisplayIdAspectRatio,
         DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
-        DisplayIdDetailedTiming, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
+        DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
+        DisplayIdDisplayDeviceData, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
         DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
-        DisplayIdProductIdentification, DisplayIdStereo3d, DisplayIdTiledDisplayTopology,
-        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, ExtensionError,
-        ExtensionKind, ExtensionWriteError,
+        DisplayIdOperatingMode, DisplayIdProductIdentification, DisplayIdRotationCapability,
+        DisplayIdScanDirection, DisplayIdStereo3d, DisplayIdSubpixelLayout,
+        DisplayIdTiledDisplayTopology, DisplayIdTypeXTiming, DisplayIdVendorSpecific,
+        DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind,
+        ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -6060,6 +6669,233 @@ mod tests {
             Err(ExtensionWriteError::DisplayIdPayloadTooLong {
                 length: 122,
                 maximum: 121,
+            })
+        ));
+    }
+
+    #[test]
+    fn display_id_display_device_data_roundtrip_and_validation() {
+        // Synthetic golden: 13-byte Display Device Data Block.
+        let payload = vec![
+            0x15, // Active-matrix IPS
+            0x04, // Direct-view reflective ambient; backlight controllable
+            0xFF, 0x09, // 2560 native pixels
+            0x3F, 0x0B, // 2880 native pixels
+            0x4D, // aspect ratio 1.77
+            0x51, // portrait, clockwise 90, upper-left, major-axis fast
+            0x01, // RGB vertical stripes
+            0x1E, 0x1C, // 0.30 mm x 0.28 mm pitch
+            0x0A, // 10 bpc
+            0x89, // white-to-black, 9 ms
+        ];
+        let block = DisplayIdDataBlock {
+            tag: 0x0C,
+            revision: 0,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::DisplayDeviceData { device } = &view else {
+            panic!("expected DisplayDeviceData view");
+        };
+        assert_eq!(
+            device.technology,
+            DisplayIdDeviceTechnology::ActiveMatrixIps
+        );
+        assert_eq!(
+            device.operating_mode,
+            DisplayIdOperatingMode::DirectViewReflectiveAmbient
+        );
+        assert!(!device.backlight_switchable);
+        assert!(device.backlight_controllable);
+        assert_eq!(device.native_horizontal_pixels, 2560);
+        assert_eq!(device.native_vertical_pixels, 2880);
+        assert_eq!(device.aspect_ratio_x100, 177);
+        assert_eq!(
+            device.default_orientation,
+            DisplayIdDefaultOrientation::Portrait
+        );
+        assert_eq!(
+            device.rotation_capability,
+            DisplayIdRotationCapability::Clockwise90
+        );
+        assert_eq!(
+            device.zero_pixel_location,
+            DisplayIdZeroPixelLocation::UpperLeft
+        );
+        assert_eq!(device.scan_direction, DisplayIdScanDirection::MajorAxisFast);
+        assert_eq!(
+            device.subpixel_layout,
+            DisplayIdSubpixelLayout::RgbVerticalStripes
+        );
+        assert_eq!(device.horizontal_pitch_hundredths_mm, 30);
+        assert_eq!(device.vertical_pitch_hundredths_mm, 28);
+        assert_eq!(device.color_bit_depth, 10);
+        assert_eq!(device.response_time_ms, 9);
+        assert!(device.response_time_white_to_black);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let devices = did_block.display_id_display_device_data().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0], *device);
+
+        for length in [12usize, 14, 26] {
+            let bad = DisplayIdDataBlock {
+                tag: 0x0C,
+                revision: 0,
+                payload: vec![0; length],
+            };
+            assert!(matches!(
+                bad.view(),
+                Err(ExtensionError::InvalidDisplayIdDisplayDeviceLength { length: actual })
+                    if actual == length
+            ));
+        }
+
+        // Reserved technology, operating mode, scan direction, and sub-pixel
+        // layout values are preserved through decode and encode.
+        let reserved = DisplayIdDataBlockView::DisplayDeviceData {
+            device: DisplayIdDisplayDeviceData {
+                technology: DisplayIdDeviceTechnology::Reserved(0x2F),
+                operating_mode: DisplayIdOperatingMode::Reserved(0x0F),
+                backlight_switchable: false,
+                backlight_controllable: false,
+                native_horizontal_pixels: 0,
+                native_vertical_pixels: 0,
+                aspect_ratio_x100: 100,
+                default_orientation: DisplayIdDefaultOrientation::Undefined,
+                rotation_capability: DisplayIdRotationCapability::EitherDirection,
+                zero_pixel_location: DisplayIdZeroPixelLocation::LowerRight,
+                scan_direction: DisplayIdScanDirection::Reserved,
+                subpixel_layout: DisplayIdSubpixelLayout::Reserved(0x0D),
+                horizontal_pitch_hundredths_mm: 0,
+                vertical_pitch_hundredths_mm: 0,
+                color_bit_depth: 0,
+                response_time_ms: 0,
+                response_time_white_to_black: false,
+            },
+        };
+        let encoded = reserved.to_data_block().unwrap();
+        assert_eq!(encoded.tag, 0x0C);
+        assert_eq!(encoded.payload[0], 0x2F);
+        assert_eq!(encoded.payload[1] >> 4, 0x0F);
+        assert_eq!(encoded.payload[2..6], [0, 0, 0, 0]);
+        assert_eq!(encoded.payload[7] & 0x03, 0x03);
+        assert_eq!(encoded.payload[8], 0x0D);
+        let DisplayIdDataBlockView::DisplayDeviceData { device } = encoded.view().unwrap() else {
+            panic!("expected DisplayDeviceData view");
+        };
+        assert_eq!(device.technology, DisplayIdDeviceTechnology::Reserved(0x2F));
+        assert_eq!(
+            device.operating_mode,
+            DisplayIdOperatingMode::Reserved(0x0F)
+        );
+        assert_eq!(
+            device.subpixel_layout,
+            DisplayIdSubpixelLayout::Reserved(0x0D)
+        );
+
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x3A),
+            DisplayIdDeviceTechnology::Electroluminescent
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x4F),
+            DisplayIdDeviceTechnology::InorganicLed
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x55),
+            DisplayIdDeviceTechnology::OrganicLed
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x6F),
+            DisplayIdDeviceTechnology::FieldEmission
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x70),
+            DisplayIdDeviceTechnology::Electrophoretic
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x8F),
+            DisplayIdDeviceTechnology::Electrochromic
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x90),
+            DisplayIdDeviceTechnology::Electromechanical
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0xA0),
+            DisplayIdDeviceTechnology::Electrowetting
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0xF0),
+            DisplayIdDeviceTechnology::Other
+        );
+        assert_eq!(
+            DisplayIdDeviceTechnology::from_byte(0x2F),
+            DisplayIdDeviceTechnology::Reserved(0x2F)
+        );
+
+        let mut extremes = device.clone();
+        extremes.native_horizontal_pixels = 65_536;
+        extremes.native_vertical_pixels = 0;
+        let encoded = DisplayIdDataBlockView::DisplayDeviceData { device: extremes }
+            .to_data_block()
+            .unwrap();
+        assert_eq!(encoded.payload[2..4], [0xFF, 0xFF]);
+        assert_eq!(encoded.payload[4..6], [0, 0]);
+        let DisplayIdDataBlockView::DisplayDeviceData { device } = encoded.view().unwrap() else {
+            panic!("expected DisplayDeviceData view");
+        };
+        assert_eq!(device.native_horizontal_pixels, 65_536);
+        assert_eq!(device.native_vertical_pixels, 0);
+
+        let mut invalid = device.clone();
+        invalid.native_horizontal_pixels = 65_537;
+        assert!(matches!(
+            DisplayIdDataBlockView::DisplayDeviceData { device: invalid }.to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                field: "native_horizontal_pixels",
+                value: 65_537,
+                maximum: 65_536,
+            })
+        ));
+        let mut invalid = device.clone();
+        invalid.native_vertical_pixels = 65_537;
+        assert!(matches!(
+            DisplayIdDataBlockView::DisplayDeviceData { device: invalid }.to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                field: "native_vertical_pixels",
+                ..
+            })
+        ));
+        let mut invalid = device.clone();
+        invalid.aspect_ratio_x100 = 99;
+        assert!(matches!(
+            DisplayIdDataBlockView::DisplayDeviceData { device: invalid }.to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                field: "aspect_ratio_x100",
+                ..
+            })
+        ));
+        let mut invalid = device.clone();
+        invalid.color_bit_depth = 16;
+        assert!(matches!(
+            DisplayIdDataBlockView::DisplayDeviceData { device: invalid }.to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                field: "color_bit_depth",
+                ..
+            })
+        ));
+        let mut invalid = device;
+        invalid.response_time_ms = 128;
+        assert!(matches!(
+            DisplayIdDataBlockView::DisplayDeviceData { device: invalid }.to_data_block(),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayDeviceField {
+                field: "response_time_ms",
+                ..
             })
         ));
     }
