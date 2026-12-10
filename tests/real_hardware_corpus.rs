@@ -9,7 +9,8 @@
 use std::path::PathBuf;
 
 use edid_seria::{
-    DigitalBitDepth, DigitalInterface, DisplayIdDataBlockView, DisplayTiming, Edid, EdidError,
+    DigitalBitDepth, DigitalInterface, DisplayIdContentProtection, DisplayIdDataBlockView,
+    DisplayIdInterfaceType, DisplayIdSpreadSpectrum, DisplayTiming, Edid, EdidError,
     FeatureColorSupport, VideoInputDefinition, serialize_resolutions,
     serialize_resolutions_checked,
 };
@@ -104,6 +105,15 @@ const CORPUS: &[Case] = &[
         display_id_tags: &[0x29, 0x01, 0x7F, 0x12, 0x7E, 0x7E],
         resolutions: &[(2560, 2880)],
         timings: 1,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
+    Case {
+        file: "linuxhw-asus-aus25b5-1d0b109a50e2.bin",
+        extension_blocks: 2,
+        display_id_tags: &[0x0F, 0x02, 0x03],
+        resolutions: &[(1920, 1080)],
+        timings: 6,
         vrr_ranges: &[],
         eeodb: None,
     },
@@ -299,6 +309,60 @@ fn apple_vendor_blocks_preserve_oui_payload_and_revision() {
         assert_eq!(encoded, block);
     }
     assert_eq!(originals, 3);
+}
+
+#[test]
+fn asus_display_interface_is_typed_and_not_features() {
+    let edid = Edid::from_bytes(&load("linuxhw-asus-aus25b5-1d0b109a50e2.bin")).unwrap();
+    let interfaces: Vec<_> = edid
+        .extensions
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .display_id_display_interfaces()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(interfaces.len(), 1);
+    let interface = &interfaces[0];
+    assert_eq!(
+        interface.interface_type,
+        DisplayIdInterfaceType::DisplayPort
+    );
+    assert_eq!(interface.link_count, 4);
+    assert_eq!(
+        (
+            interface.standard_version_major,
+            interface.standard_version_minor
+        ),
+        (1, 4)
+    );
+    assert!(interface.supports_rgb_bpc(8));
+    assert!(interface.supports_rgb_bpc(10));
+    assert!(interface.supports_rgb_bpc(12));
+    assert!(!interface.supports_rgb_bpc(6));
+    assert!(!interface.supports_rgb_bpc(14));
+    assert!(interface.supports_ycbcr444_bpc(12));
+    assert!(interface.supports_ycbcr422_bpc(12));
+    assert_eq!(
+        interface.content_protection,
+        DisplayIdContentProtection::Hdcp
+    );
+    assert_eq!(interface.content_protection_version_major, 2);
+    assert_eq!(interface.content_protection_version_minor, 0);
+    assert_eq!(interface.spread_spectrum, DisplayIdSpreadSpectrum::Down);
+    assert_eq!(interface.spread_spectrum_tenths_percent, 5);
+
+    let features: Vec<_> = edid
+        .extensions
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .display_id_interface_features()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(features.is_empty(), "0x0F must not decode as 0x26");
 }
 
 #[test]

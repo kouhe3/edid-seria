@@ -516,7 +516,7 @@ pub struct DisplayIdVideoTimingRangeLimits {
     pub raw: Vec<u8>,
 }
 
-/// DisplayID Display Interface Features Data Block (Tag 0x26 in 2.0, Tag 0x0F in 1.x).
+/// DisplayID 2.0 Display Interface Features Data Block (Tag 0x26).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayIdInterfaceFeatures {
     /// Color-depth support for RGB encoding (byte 0): bit0=6bpc, bit1=8bpc,
@@ -540,6 +540,14 @@ pub struct DisplayIdInterfaceFeatures {
     pub additional_colorspace_count: u8,
     /// Original payload bytes.
     pub raw: Vec<u8>,
+}
+
+const fn bpc_444_supported(flags: u8, bpc: u8) -> bool {
+    matches!(bpc, 6 | 8 | 10 | 12 | 14 | 16) && (flags & (1 << ((bpc / 2) - 3))) != 0
+}
+
+const fn bpc_4xx_supported(flags: u8, bpc: u8) -> bool {
+    matches!(bpc, 8 | 10 | 12 | 14 | 16) && (flags & (1 << ((bpc / 2) - 4))) != 0
 }
 
 impl DisplayIdInterfaceFeatures {
@@ -569,12 +577,12 @@ impl DisplayIdInterfaceFeatures {
 
     /// RGB encoding bit-depth bit positions: bit0=6bpc, bit1=8bpc, ..., bit5=16bpc.
     const fn supports_rgb_bpc_flags(flags: u8, bpc: u8) -> bool {
-        matches!(bpc, 6 | 8 | 10 | 12 | 14 | 16) && (flags & (1 << ((bpc / 2) - 3))) != 0
+        bpc_444_supported(flags, bpc)
     }
 
     /// YCbCr (4:4:4 / 4:2:2 / 4:2:0) bit-depth bit positions: bit0=8bpc, bit1=10bpc, ..., bit4=16bpc.
     const fn supports_ycbcr_bpc_flags(flags: u8, bpc: u8) -> bool {
-        matches!(bpc, 8 | 10 | 12 | 14 | 16) && (flags & (1 << ((bpc / 2) - 4))) != 0
+        bpc_4xx_supported(flags, bpc)
     }
 
     /// Return whether BT.2020 color space with SMPTE ST 2084 (PQ) EOTF is supported.
@@ -1542,6 +1550,248 @@ pub struct DisplayIdTransferCharacteristics {
     pub curves: Vec<DisplayIdTransferCurve>,
 }
 
+/// Analog interface subtype of a DisplayID Display Interface Data Block (byte 0 low nibble).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdAnalogInterfaceType {
+    /// Analog 15HD/VGA.
+    Vga15Hd,
+    /// Analog VESA NAVI-V (15HD).
+    NaviV,
+    /// Analog VESA NAVI-D.
+    NaviD,
+    /// Reserved subtype, preserved verbatim.
+    Reserved(u8),
+}
+
+impl DisplayIdAnalogInterfaceType {
+    const fn from_nibble(value: u8) -> Self {
+        match value & 0x0F {
+            0 => Self::Vga15Hd,
+            1 => Self::NaviV,
+            2 => Self::NaviD,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_nibble(self) -> u8 {
+        match self {
+            Self::Vga15Hd => 0,
+            Self::NaviV => 1,
+            Self::NaviD => 2,
+            Self::Reserved(value) => value & 0x0F,
+        }
+    }
+}
+
+/// Interface type of a DisplayID Display Interface Data Block (tag `0x0F` byte 0 high nibble).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdInterfaceType {
+    /// Analog interface with a subtype in the low nibble.
+    Analog(DisplayIdAnalogInterfaceType),
+    /// LVDS.
+    Lvds,
+    /// TMDS.
+    Tmds,
+    /// RSDS.
+    Rsds,
+    /// DVI-D.
+    DviD,
+    /// DVI-I analog.
+    DviIAnalog,
+    /// DVI-I digital.
+    DviIDigital,
+    /// HDMI-A.
+    HdmiA,
+    /// HDMI-B.
+    HdmiB,
+    /// MDDI.
+    Mddi,
+    /// DisplayPort.
+    DisplayPort,
+    /// Proprietary digital interface.
+    ProprietaryDigital,
+    /// Reserved interface type, preserved verbatim.
+    Reserved(u8),
+}
+
+impl DisplayIdInterfaceType {
+    /// Split byte 0 into the interface type and its low-nibble value.
+    const fn decode(byte: u8) -> (Self, u8) {
+        let type_code = byte >> 4;
+        let low = byte & 0x0F;
+        let interface = match type_code {
+            0x0 => Self::Analog(DisplayIdAnalogInterfaceType::from_nibble(low)),
+            0x1 => Self::Lvds,
+            0x2 => Self::Tmds,
+            0x3 => Self::Rsds,
+            0x4 => Self::DviD,
+            0x5 => Self::DviIAnalog,
+            0x6 => Self::DviIDigital,
+            0x7 => Self::HdmiA,
+            0x8 => Self::HdmiB,
+            0x9 => Self::Mddi,
+            0xA => Self::DisplayPort,
+            0xB => Self::ProprietaryDigital,
+            other => Self::Reserved(other),
+        };
+        (interface, low)
+    }
+
+    /// Interface type code for byte 0 bits 7:4.
+    const fn type_code(self) -> u8 {
+        match self {
+            Self::Analog(_) => 0x0,
+            Self::Lvds => 0x1,
+            Self::Tmds => 0x2,
+            Self::Rsds => 0x3,
+            Self::DviD => 0x4,
+            Self::DviIAnalog => 0x5,
+            Self::DviIDigital => 0x6,
+            Self::HdmiA => 0x7,
+            Self::HdmiB => 0x8,
+            Self::Mddi => 0x9,
+            Self::DisplayPort => 0xA,
+            Self::ProprietaryDigital => 0xB,
+            Self::Reserved(value) => value & 0x0F,
+        }
+    }
+
+    /// Low-nibble value for byte 0 (analog subtype, otherwise the link count is supplied separately).
+    const fn low_nibble(self, link_count: u8) -> u8 {
+        match self {
+            Self::Analog(subtype) => subtype.to_nibble(),
+            _ => link_count & 0x0F,
+        }
+    }
+}
+
+/// Content protection of a DisplayID Display Interface Data Block (byte 5 low nibble).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdContentProtection {
+    /// No content protection.
+    None,
+    /// HDCP.
+    Hdcp,
+    /// DTCP.
+    Dtcp,
+    /// DPCP.
+    Dpcp,
+    /// Reserved type, preserved verbatim.
+    Reserved(u8),
+}
+
+impl DisplayIdContentProtection {
+    const fn from_nibble(value: u8) -> Self {
+        match value & 0x0F {
+            0 => Self::None,
+            1 => Self::Hdcp,
+            2 => Self::Dtcp,
+            3 => Self::Dpcp,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_nibble(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Hdcp => 1,
+            Self::Dtcp => 2,
+            Self::Dpcp => 3,
+            Self::Reserved(value) => value & 0x0F,
+        }
+    }
+}
+
+/// Spread spectrum type of a DisplayID Display Interface Data Block (byte 7 bits 7:6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdSpreadSpectrum {
+    /// No spread spectrum.
+    None,
+    /// Down spread.
+    Down,
+    /// Center spread.
+    Center,
+    /// Reserved type.
+    Reserved,
+}
+
+impl DisplayIdSpreadSpectrum {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::None,
+            1 => Self::Down,
+            2 => Self::Center,
+            _ => Self::Reserved,
+        }
+    }
+
+    const fn bits(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Down => 1,
+            Self::Center => 2,
+            Self::Reserved => 3,
+        }
+    }
+}
+
+/// DisplayID Display Interface Data Block (Tag `0x0F`, 10 payload bytes).
+///
+/// This is the DisplayID 1.x interface description block, distinct from the
+/// 2.0 Display Interface Features block (Tag `0x26`). Bit-depth flag bytes use
+/// the same bit positions as the corresponding 2.0 fields. Bytes 8-9 carry
+/// LVDS/PDI-specific details; they are preserved in [`Self::raw`] and patched
+/// fields are written back over the original payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdDisplayInterface {
+    /// Interface type (byte 0 bits 7:4).
+    pub interface_type: DisplayIdInterfaceType,
+    /// Number of links (byte 0 bits 3:0) for non-analog interfaces; 0 for analog.
+    pub link_count: u8,
+    /// Interface standard major version (byte 1 bits 7:4).
+    pub standard_version_major: u8,
+    /// Interface standard minor version (byte 1 bits 3:0).
+    pub standard_version_minor: u8,
+    /// RGB bit-depth flags (byte 2): bit0=6bpc ... bit5=16bpc.
+    pub rgb_bit_depths: u8,
+    /// YCbCr 4:4:4 bit-depth flags (byte 3).
+    pub ycbcr444_bit_depths: u8,
+    /// YCbCr 4:2:2 bit-depth flags (byte 4): bit0=8bpc ... bit4=16bpc.
+    pub ycbcr422_bit_depths: u8,
+    /// Content protection type (byte 5 low nibble).
+    pub content_protection: DisplayIdContentProtection,
+    /// Content protection major version (byte 6 bits 7:4).
+    pub content_protection_version_major: u8,
+    /// Content protection minor version (byte 6 bits 3:0).
+    pub content_protection_version_minor: u8,
+    /// Spread spectrum type (byte 7 bits 7:6).
+    pub spread_spectrum: DisplayIdSpreadSpectrum,
+    /// Spread spectrum amount in tenths of a percent (byte 7 bits 3:0).
+    pub spread_spectrum_tenths_percent: u8,
+    /// Original payload bytes, including LVDS/PDI details and any tail.
+    pub raw: Vec<u8>,
+}
+
+impl DisplayIdDisplayInterface {
+    /// Return whether the given RGB bit depth (6, 8, 10, 12, 14, or 16 bpc) is supported.
+    #[must_use]
+    pub const fn supports_rgb_bpc(&self, bpc: u8) -> bool {
+        bpc_444_supported(self.rgb_bit_depths, bpc)
+    }
+
+    /// Return whether the given YCbCr 4:4:4 bit depth is supported.
+    #[must_use]
+    pub const fn supports_ycbcr444_bpc(&self, bpc: u8) -> bool {
+        bpc_444_supported(self.ycbcr444_bit_depths, bpc)
+    }
+
+    /// Return whether the given YCbCr 4:2:2 bit depth is supported.
+    #[must_use]
+    pub const fn supports_ycbcr422_bpc(&self, bpc: u8) -> bool {
+        bpc_4xx_supported(self.ycbcr422_bit_depths, bpc)
+    }
+}
+
 /// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
 ///
 /// Each descriptor stores fixed refresh-rate bounds and the maximum
@@ -1621,7 +1871,7 @@ pub enum DisplayIdDataBlockView {
         /// Timing entries in source order.
         timings: Vec<DisplayIdDetailedTiming>,
     },
-    /// DisplayID Display Interface Features (Tag 0x26 or Tag 0x0F).
+    /// DisplayID Display Interface Features (Tag 0x26).
     InterfaceFeatures {
         /// Decoded interface features.
         features: DisplayIdInterfaceFeatures,
@@ -1705,6 +1955,11 @@ pub enum DisplayIdDataBlockView {
     TransferCharacteristics {
         /// Decoded transfer-characteristics identifier, flags, and curves.
         characteristics: DisplayIdTransferCharacteristics,
+    },
+    /// DisplayID 1.x Display Interface Data Block (Tag 0x0F).
+    DisplayInterface {
+        /// Decoded interface type, version, bit depths, and protection fields.
+        interface: DisplayIdDisplayInterface,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -2021,6 +2276,15 @@ pub enum ExtensionWriteError {
         /// Description of the encoding constraint.
         reason: &'static str,
     },
+    /// A DisplayID Display Interface field is out of its representable range.
+    InvalidDisplayIdDisplayInterfaceField {
+        /// Field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u32,
+        /// Maximum representable value.
+        maximum: u32,
+    },
     /// A DisplayID data-block layout cannot be re-read while re-ordering.
     InvalidDisplayIdLayout {
         /// Underlying read error.
@@ -2256,6 +2520,14 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "DisplayID transfer curve {index} is not encodable: {reason}"
             ),
+            Self::InvalidDisplayIdDisplayInterfaceField {
+                field,
+                value,
+                maximum,
+            } => write!(
+                f,
+                "DisplayID display interface field {field} value {value} exceeds maximum {maximum}"
+            ),
             Self::InvalidDisplayIdLayout { source } => {
                 write!(f, "DisplayID data-block layout is invalid: {source}")
             }
@@ -2321,7 +2593,10 @@ impl DisplayIdDataBlock {
             0x22 => Ok(DisplayIdDataBlockView::DetailedTiming {
                 timings: decode_detailed_timings(self, false)?,
             }),
-            0x0F | 0x26 => Ok(DisplayIdDataBlockView::InterfaceFeatures {
+            0x0F => Ok(DisplayIdDataBlockView::DisplayInterface {
+                interface: decode_display_interface(self)?,
+            }),
+            0x26 => Ok(DisplayIdDataBlockView::InterfaceFeatures {
                 features: decode_interface_features(self)?,
             }),
             0x09 => Ok(DisplayIdDataBlockView::VideoTimingRange1x {
@@ -2416,6 +2691,7 @@ impl DisplayIdDataBlockView {
                 }
             }
             Self::InterfaceFeatures { .. } => 0x26,
+            Self::DisplayInterface { .. } => 0x0F,
             Self::FormulaTiming { .. } => 0x24,
             Self::TypeXTiming { .. } => 0x2A,
             Self::AdaptiveSync { .. } => 0x2B,
@@ -2569,7 +2845,7 @@ impl DisplayIdDataBlockView {
                     payload: payload.clone(),
                 })
             }
-            Self::InterfaceFeatures { features } if matches!(tag, 0x0F | 0x26) => {
+            Self::InterfaceFeatures { features } if tag == 0x26 => {
                 if features.additional_colorspace_count > 7 {
                     return Err(ExtensionWriteError::InvalidDisplayIdFeatureField {
                         field: "additional_colorspace_count",
@@ -2592,6 +2868,69 @@ impl DisplayIdDataBlockView {
                 payload[6] = features.colorspace_eotf_1;
                 payload[7] = features.colorspace_eotf_2;
                 payload[8] = features.additional_colorspace_count;
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::DisplayInterface { interface } if tag == 0x0F => {
+                let check = |field: &'static str, value: u8, maximum: u8| {
+                    if value > maximum {
+                        Err(ExtensionWriteError::InvalidDisplayIdDisplayInterfaceField {
+                            field,
+                            value: u32::from(value),
+                            maximum: u32::from(maximum),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                };
+                check("link_count", interface.link_count, 15)?;
+                check(
+                    "standard_version_major",
+                    interface.standard_version_major,
+                    15,
+                )?;
+                check(
+                    "standard_version_minor",
+                    interface.standard_version_minor,
+                    15,
+                )?;
+                check(
+                    "content_protection_version_major",
+                    interface.content_protection_version_major,
+                    15,
+                )?;
+                check(
+                    "content_protection_version_minor",
+                    interface.content_protection_version_minor,
+                    15,
+                )?;
+                check(
+                    "spread_spectrum_tenths_percent",
+                    interface.spread_spectrum_tenths_percent,
+                    15,
+                )?;
+                let mut payload = if interface.raw.len() >= 10 {
+                    interface.raw.clone()
+                } else {
+                    vec![0u8; 10]
+                };
+                let low = interface.interface_type.low_nibble(interface.link_count);
+                payload[0] = (interface.interface_type.type_code() << 4) | low;
+                payload[1] =
+                    (interface.standard_version_major << 4) | interface.standard_version_minor;
+                payload[2] = interface.rgb_bit_depths;
+                payload[3] = interface.ycbcr444_bit_depths;
+                payload[4] = interface.ycbcr422_bit_depths;
+                payload[5] = (payload[5] & 0xF0) | interface.content_protection.to_nibble();
+                payload[6] = (interface.content_protection_version_major << 4)
+                    | interface.content_protection_version_minor;
+                payload[7] = (interface.spread_spectrum.bits() << 6)
+                    | (payload[7] & 0x30)
+                    | interface.spread_spectrum_tenths_percent;
+                check_display_id_payload_length(payload.len())?;
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
@@ -4389,6 +4728,37 @@ fn decode_transfer_characteristics(
     })
 }
 
+fn decode_display_interface(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdDisplayInterface, ExtensionError> {
+    if block.payload.len() != 10 {
+        return Err(ExtensionError::InvalidDisplayIdDisplayInterfaceLength {
+            length: block.payload.len(),
+        });
+    }
+    let bytes = &block.payload;
+    let (interface_type, low) = DisplayIdInterfaceType::decode(bytes[0]);
+    let link_count = match interface_type {
+        DisplayIdInterfaceType::Analog(_) => 0,
+        _ => low,
+    };
+    Ok(DisplayIdDisplayInterface {
+        interface_type,
+        link_count,
+        standard_version_major: bytes[1] >> 4,
+        standard_version_minor: bytes[1] & 0x0F,
+        rgb_bit_depths: bytes[2],
+        ycbcr444_bit_depths: bytes[3],
+        ycbcr422_bit_depths: bytes[4],
+        content_protection: DisplayIdContentProtection::from_nibble(bytes[5] & 0x0F),
+        content_protection_version_major: bytes[6] >> 4,
+        content_protection_version_minor: bytes[6] & 0x0F,
+        spread_spectrum: DisplayIdSpreadSpectrum::from_bits(bytes[7] >> 6),
+        spread_spectrum_tenths_percent: bytes[7] & 0x0F,
+        raw: bytes.clone(),
+    })
+}
+
 fn decode_adaptive_sync(
     block: &DisplayIdDataBlock,
 ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
@@ -4539,6 +4909,11 @@ pub enum ExtensionError {
         offset: usize,
         /// Description of the invalid layout.
         reason: &'static str,
+    },
+    /// A DisplayID Display Interface payload is not exactly 10 bytes.
+    InvalidDisplayIdDisplayInterfaceLength {
+        /// Actual payload length.
+        length: usize,
     },
     /// A DisplayID Adaptive Sync refresh-rate range is invalid (zero or min > max).
     InvalidDisplayIdAdaptiveSyncRange {
@@ -4718,6 +5093,10 @@ impl std::fmt::Display for ExtensionError {
             Self::InvalidDisplayIdTransferCurve { offset, reason } => write!(
                 f,
                 "DisplayID transfer curve at offset {offset} is invalid: {reason}"
+            ),
+            Self::InvalidDisplayIdDisplayInterfaceLength { length } => write!(
+                f,
+                "DisplayID Display Interface payload length {length} is not 10 bytes"
             ),
             Self::InvalidDisplayIdAdaptiveSyncRange {
                 min_refresh_hz,
@@ -5098,7 +5477,7 @@ impl EdidBlock {
         let blocks = self.display_id_data_blocks()?;
         let mut features = Vec::new();
         for block in blocks {
-            if !matches!(block.tag, 0x0F | 0x26) {
+            if block.tag != 0x26 {
                 continue;
             }
             if let DisplayIdDataBlockView::InterfaceFeatures { features: f } = block.view()? {
@@ -5106,6 +5485,23 @@ impl EdidBlock {
             }
         }
         Ok(features)
+    }
+
+    /// Read all 1.x Display Interface Data Blocks (Tag `0x0F`).
+    pub fn display_id_display_interfaces(
+        &self,
+    ) -> Result<Vec<DisplayIdDisplayInterface>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut interfaces = Vec::new();
+        for block in blocks {
+            if block.tag != 0x0F {
+                continue;
+            }
+            if let DisplayIdDataBlockView::DisplayInterface { interface } = block.view()? {
+                interfaces.push(interface);
+            }
+        }
+        Ok(interfaces)
     }
 
     /// Read all Product Identification blocks from DisplayID extension blocks.
@@ -5753,16 +6149,18 @@ mod tests {
     use super::{
         CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
         CtaDataBlockView, CtaExtendedDataBlockView, CtaSpeakerAllocation, CtaVendorSpecificBlock,
-        CtaVideoCapability, CtaVideoMode, CtaY420Support, DisplayIdAspectRatio,
-        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
-        DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
-        DisplayIdDisplayDeviceData, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
+        CtaVideoCapability, CtaVideoMode, CtaY420Support, DisplayIdAnalogInterfaceType,
+        DisplayIdAspectRatio, DisplayIdContentProtection, DisplayIdCtaVicTimings,
+        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdDefaultOrientation,
+        DisplayIdDetailedTiming, DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData,
+        DisplayIdDisplayInterface, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
         DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
-        DisplayIdOperatingMode, DisplayIdProductIdentification, DisplayIdRotationCapability,
-        DisplayIdScanDirection, DisplayIdStereo3d, DisplayIdSubpixelLayout,
-        DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics, DisplayIdTransferCurve,
-        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
-        DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
+        DisplayIdInterfaceType, DisplayIdOperatingMode, DisplayIdProductIdentification,
+        DisplayIdRotationCapability, DisplayIdScanDirection, DisplayIdSpreadSpectrum,
+        DisplayIdStereo3d, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
+        DisplayIdTransferCharacteristics, DisplayIdTransferCurve, DisplayIdTypeXTiming,
+        DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation,
+        ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -7646,6 +8044,169 @@ mod tests {
             Err(ExtensionWriteError::InvalidDisplayIdTransferCurve {
                 index: 0,
                 reason: "four-parameter flag requires four-parameter curves",
+            })
+        ));
+    }
+
+    #[test]
+    fn display_id_display_interface_roundtrip_and_validation() {
+        fn encode(
+            interface: DisplayIdDisplayInterface,
+        ) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
+            DisplayIdDataBlockView::DisplayInterface { interface }.to_data_block()
+        }
+
+        // Real-hardware layout: DisplayPort, 4 links, version 1.4, 8/10/12 bpc,
+        // HDCP 2.0, down spread 0.5%.
+        let payload = vec![0xA4, 0x14, 0x0E, 0x0E, 0x07, 0x01, 0x20, 0x45, 0x00, 0x00];
+        let block = DisplayIdDataBlock {
+            tag: 0x0F,
+            revision: 0,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::DisplayInterface { interface } = &view else {
+            panic!("expected DisplayInterface view");
+        };
+        assert_eq!(
+            interface.interface_type,
+            DisplayIdInterfaceType::DisplayPort
+        );
+        assert_eq!(interface.link_count, 4);
+        assert_eq!(interface.standard_version_major, 1);
+        assert_eq!(interface.standard_version_minor, 4);
+        assert!(interface.supports_rgb_bpc(8));
+        assert!(interface.supports_rgb_bpc(10));
+        assert!(interface.supports_rgb_bpc(12));
+        assert!(!interface.supports_rgb_bpc(6));
+        assert!(!interface.supports_rgb_bpc(14));
+        assert!(interface.supports_ycbcr444_bpc(12));
+        assert!(interface.supports_ycbcr422_bpc(8));
+        assert!(interface.supports_ycbcr422_bpc(12));
+        assert!(!interface.supports_ycbcr422_bpc(6));
+        assert_eq!(
+            interface.content_protection,
+            DisplayIdContentProtection::Hdcp
+        );
+        assert_eq!(interface.content_protection_version_major, 2);
+        assert_eq!(interface.content_protection_version_minor, 0);
+        assert_eq!(interface.spread_spectrum, DisplayIdSpreadSpectrum::Down);
+        assert_eq!(interface.spread_spectrum_tenths_percent, 5);
+        assert_eq!(interface.raw, payload);
+        assert_eq!(view.to_data_block().unwrap(), block);
+        let decoded = interface.clone();
+
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let interfaces = did_block.display_id_display_interfaces().unwrap();
+        assert_eq!(interfaces.len(), 1);
+        assert_eq!(interfaces[0], decoded);
+        assert!(
+            did_block
+                .display_id_interface_features()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Analog interface subtype uses the low nibble; link_count stays zero.
+        let analog = DisplayIdDataBlock {
+            tag: 0x0F,
+            revision: 0,
+            payload: vec![0x02, 0x11, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        };
+        let DisplayIdDataBlockView::DisplayInterface { interface } = analog.view().unwrap() else {
+            panic!("expected DisplayInterface view");
+        };
+        assert_eq!(
+            interface.interface_type,
+            DisplayIdInterfaceType::Analog(DisplayIdAnalogInterfaceType::NaviD)
+        );
+        assert_eq!(interface.link_count, 0);
+        assert_eq!(
+            DisplayIdDataBlockView::DisplayInterface { interface }
+                .to_data_block()
+                .unwrap(),
+            analog
+        );
+
+        // LVDS bytes 8-9 are preserved verbatim.
+        let lvds = DisplayIdDataBlock {
+            tag: 0x0F,
+            revision: 0,
+            payload: vec![0x13, 0x12, 0x06, 0x0E, 0x07, 0x00, 0x00, 0x00, 0x1F, 0x05],
+        };
+        let DisplayIdDataBlockView::DisplayInterface { interface } = lvds.view().unwrap() else {
+            panic!("expected DisplayInterface view");
+        };
+        assert_eq!(interface.interface_type, DisplayIdInterfaceType::Lvds);
+        assert_eq!(interface.link_count, 3);
+        assert_eq!(
+            DisplayIdDataBlockView::DisplayInterface { interface }
+                .to_data_block()
+                .unwrap(),
+            lvds
+        );
+
+        // The 2.0 features view must no longer encode under tag 0x0F.
+        let features = DisplayIdDataBlockView::InterfaceFeatures {
+            features: DisplayIdInterfaceFeatures {
+                color_depth_rgb: 0,
+                color_depth_ycbcr444: 0,
+                color_depth_ycbcr422: 0,
+                color_depth_ycbcr420: 0,
+                min_ycbcr420_pixel_rate: 0,
+                audio_flags: 0,
+                colorspace_eotf_1: 0,
+                colorspace_eotf_2: 0,
+                additional_colorspace_count: 0,
+                raw: vec![0; 9],
+            },
+        };
+        assert!(matches!(
+            features.to_data_block_with_tag(0x0F),
+            Err(ExtensionWriteError::InvalidDisplayIdTag { tag: 0x0F })
+        ));
+
+        for length in [9usize, 11, 16] {
+            let bad = DisplayIdDataBlock {
+                tag: 0x0F,
+                revision: 0,
+                payload: vec![0; length],
+            };
+            assert!(matches!(
+                bad.view(),
+                Err(ExtensionError::InvalidDisplayIdDisplayInterfaceLength { length: actual })
+                    if actual == length
+            ));
+        }
+
+        let mut invalid = decoded.clone();
+        invalid.link_count = 16;
+        assert!(matches!(
+            encode(invalid),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayInterfaceField {
+                field: "link_count",
+                value: 16,
+                maximum: 15,
+            })
+        ));
+        let mut invalid = decoded.clone();
+        invalid.standard_version_major = 16;
+        assert!(matches!(
+            encode(invalid),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayInterfaceField {
+                field: "standard_version_major",
+                ..
+            })
+        ));
+        let mut invalid = decoded;
+        invalid.spread_spectrum_tenths_percent = 16;
+        assert!(matches!(
+            encode(invalid),
+            Err(ExtensionWriteError::InvalidDisplayIdDisplayInterfaceField {
+                field: "spread_spectrum_tenths_percent",
+                ..
             })
         ));
     }

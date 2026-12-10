@@ -30,6 +30,17 @@ All notable changes to `edid-seria` are documented here.
   flags, and sampled or four-parameter curves; the `TransferCharacteristics`
   view, the `display_id_transfer_characteristics` accessor, and a typed encoder
   that validates curve shape and gamma ranges.
+- DisplayID 1.x Display Interface Data Block (tag `0x0F`):
+  `DisplayIdDisplayInterface` with interface type/subtype, link count, standard
+  version, RGB/YCbCr bit-depth flags, content protection, and spread spectrum;
+  the `DisplayInterface` view, the `display_id_display_interfaces` accessor,
+  and a typed encoder that preserves LVDS/PDI bytes and remaining raw bits.
+
+### Fixed
+
+- DisplayID tag `0x0F` no longer decodes as the 2.0 Display Interface Features
+  block (`0x26`), and the features encoder no longer accepts tag `0x0F`. The
+  two tags have different payload layouts; `0x0F` now uses its own typed view.
 
 ## [0.6.0] - 2026-12-10
 
