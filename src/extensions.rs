@@ -1497,6 +1497,51 @@ impl DisplayIdInterfacePowerSequencing {
     }
 }
 
+/// One curve in a DisplayID Transfer Characteristics Data Block (Tag `0x0E`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayIdTransferCurve {
+    /// Sampled curve. Each delta is in 1/1023 units; the final 100% sample is
+    /// implicit and is not stored.
+    Sampled {
+        /// Stored deltas, one byte each.
+        deltas: Vec<u8>,
+    },
+    /// Four-parameter curve with coefficients A0-A3 and gamma.
+    FourParameter {
+        /// Coefficient A0.
+        a0: u8,
+        /// Coefficient A1.
+        a1: u8,
+        /// Coefficient A2.
+        a2: u8,
+        /// Coefficient A3.
+        a3: u8,
+        /// Gamma times 100 (wire byte plus 100; 100 = 1.00).
+        gamma_x100: u16,
+    },
+}
+
+/// DisplayID Transfer Characteristics Data Block (Tag `0x0E`).
+///
+/// The block identifier is carried in the high nibble of the data-block
+/// revision; the low three bits must be revision `1`. Curves are stored in
+/// source order. Sampled curves use a one-byte count that includes the implicit
+/// final 100% sample; four-parameter curves always use a count of five and
+/// store A0-A3 plus the gamma byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdTransferCharacteristics {
+    /// Transfer-characteristics identifier (0..=15, revision high nibble).
+    pub identifier: u8,
+    /// First curve is the white transfer characteristic (flags bit 7).
+    pub first_curve_is_white: bool,
+    /// Individual response curves (flags bit 6).
+    pub individual_response_curves: bool,
+    /// Curves use the four-parameter form (flags bit 5).
+    pub four_parameter_curves: bool,
+    /// Curves in source order.
+    pub curves: Vec<DisplayIdTransferCurve>,
+}
+
 /// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
 ///
 /// Each descriptor stores fixed refresh-rate bounds and the maximum
@@ -1655,6 +1700,11 @@ pub enum DisplayIdDataBlockView {
     InterfacePowerSequencing {
         /// Decoded power-sequence ranges and minima.
         sequencing: DisplayIdInterfacePowerSequencing,
+    },
+    /// DisplayID Transfer Characteristics Data Block (Tag 0x0E).
+    TransferCharacteristics {
+        /// Decoded transfer-characteristics identifier, flags, and curves.
+        characteristics: DisplayIdTransferCharacteristics,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -1955,6 +2005,22 @@ pub enum ExtensionWriteError {
         /// Maximum representable value.
         maximum: u8,
     },
+    /// A DisplayID Transfer Characteristics field is out of its representable range.
+    InvalidDisplayIdTransferCharacteristicsField {
+        /// Field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u32,
+        /// Maximum representable value.
+        maximum: u32,
+    },
+    /// A DisplayID Transfer Characteristics curve cannot be encoded.
+    InvalidDisplayIdTransferCurve {
+        /// Zero-based curve index.
+        index: usize,
+        /// Description of the encoding constraint.
+        reason: &'static str,
+    },
     /// A DisplayID data-block layout cannot be re-read while re-ordering.
     InvalidDisplayIdLayout {
         /// Underlying read error.
@@ -2178,6 +2244,18 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "DisplayID power sequencing field {field} value {value} exceeds maximum {maximum}"
             ),
+            Self::InvalidDisplayIdTransferCharacteristicsField {
+                field,
+                value,
+                maximum,
+            } => write!(
+                f,
+                "DisplayID transfer characteristics field {field} value {value} exceeds maximum {maximum}"
+            ),
+            Self::InvalidDisplayIdTransferCurve { index, reason } => write!(
+                f,
+                "DisplayID transfer curve {index} is not encodable: {reason}"
+            ),
             Self::InvalidDisplayIdLayout { source } => {
                 write!(f, "DisplayID data-block layout is invalid: {source}")
             }
@@ -2296,6 +2374,9 @@ impl DisplayIdDataBlock {
             0x0D => Ok(DisplayIdDataBlockView::InterfacePowerSequencing {
                 sequencing: decode_interface_power_sequencing(self)?,
             }),
+            0x0E => Ok(DisplayIdDataBlockView::TransferCharacteristics {
+                characteristics: decode_transfer_characteristics(self)?,
+            }),
             0x12 | 0x28 => Ok(DisplayIdDataBlockView::TiledDisplayTopology {
                 topology: decode_tiled_display_topology(self)?,
             }),
@@ -2348,6 +2429,7 @@ impl DisplayIdDataBlockView {
             Self::VendorSpecific { .. } => 0x7E,
             Self::DisplayDeviceData { .. } => 0x0C,
             Self::InterfacePowerSequencing { .. } => 0x0D,
+            Self::TransferCharacteristics { .. } => 0x0E,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
             Self::VideoTimingRange1x { .. } => 0x09,
@@ -3133,6 +3215,82 @@ impl DisplayIdDataBlockView {
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
+                    payload,
+                })
+            }
+            Self::TransferCharacteristics { characteristics } if tag == 0x0E => {
+                if characteristics.identifier > 15 {
+                    return Err(
+                        ExtensionWriteError::InvalidDisplayIdTransferCharacteristicsField {
+                            field: "identifier",
+                            value: u32::from(characteristics.identifier),
+                            maximum: 15,
+                        },
+                    );
+                }
+                let flags = (u8::from(characteristics.first_curve_is_white) << 7)
+                    | (u8::from(characteristics.individual_response_curves) << 6)
+                    | (u8::from(characteristics.four_parameter_curves) << 5);
+                let mut payload = Vec::new();
+                payload.push(flags);
+                for (index, curve) in characteristics.curves.iter().enumerate() {
+                    match (characteristics.four_parameter_curves, curve) {
+                        (
+                            true,
+                            DisplayIdTransferCurve::FourParameter {
+                                a0,
+                                a1,
+                                a2,
+                                a3,
+                                gamma_x100,
+                            },
+                        ) => {
+                            if !(100..=355).contains(gamma_x100) {
+                                return Err(
+                                    ExtensionWriteError::InvalidDisplayIdTransferCharacteristicsField {
+                                        field: "gamma_x100",
+                                        value: u32::from(*gamma_x100),
+                                        maximum: 355,
+                                    },
+                                );
+                            }
+                            payload.extend_from_slice(&[
+                                5,
+                                *a0,
+                                *a1,
+                                *a2,
+                                *a3,
+                                (*gamma_x100 - 100) as u8,
+                            ]);
+                        }
+                        (false, DisplayIdTransferCurve::Sampled { deltas }) => {
+                            if deltas.len() > 254 {
+                                return Err(ExtensionWriteError::InvalidDisplayIdTransferCurve {
+                                    index,
+                                    reason: "sampled curve has more than 254 deltas",
+                                });
+                            }
+                            payload.push((deltas.len() + 1) as u8);
+                            payload.extend_from_slice(deltas);
+                        }
+                        (true, DisplayIdTransferCurve::Sampled { .. }) => {
+                            return Err(ExtensionWriteError::InvalidDisplayIdTransferCurve {
+                                index,
+                                reason: "four-parameter flag requires four-parameter curves",
+                            });
+                        }
+                        (false, DisplayIdTransferCurve::FourParameter { .. }) => {
+                            return Err(ExtensionWriteError::InvalidDisplayIdTransferCurve {
+                                index,
+                                reason: "sampled encoding cannot represent four-parameter curves",
+                            });
+                        }
+                    }
+                }
+                check_display_id_payload_length(payload.len())?;
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: (characteristics.identifier << 4) | 1,
                     payload,
                 })
             }
@@ -4163,6 +4321,74 @@ fn decode_interface_power_sequencing(
     })
 }
 
+fn decode_transfer_characteristics(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdTransferCharacteristics, ExtensionError> {
+    if block.payload.is_empty() {
+        return Err(
+            ExtensionError::InvalidDisplayIdTransferCharacteristicsLength {
+                length: block.payload.len(),
+            },
+        );
+    }
+    let bytes = &block.payload;
+    let flags = bytes[0];
+    let four_parameter_curves = flags & 0x20 != 0;
+    let mut curves = Vec::new();
+    let mut offset = 1usize;
+    while offset < bytes.len() {
+        let count_offset = offset;
+        let samples = usize::from(bytes[offset]);
+        if samples == 0 {
+            return Err(ExtensionError::InvalidDisplayIdTransferCurve {
+                offset: count_offset,
+                reason: "sample count is zero",
+            });
+        }
+        if four_parameter_curves {
+            if samples != 5 {
+                return Err(ExtensionError::InvalidDisplayIdTransferCurve {
+                    offset: count_offset,
+                    reason: "four-parameter curve requires 5 samples",
+                });
+            }
+            if offset + 6 > bytes.len() {
+                return Err(ExtensionError::InvalidDisplayIdTransferCurve {
+                    offset: count_offset,
+                    reason: "curve exceeds payload",
+                });
+            }
+            curves.push(DisplayIdTransferCurve::FourParameter {
+                a0: bytes[offset + 1],
+                a1: bytes[offset + 2],
+                a2: bytes[offset + 3],
+                a3: bytes[offset + 4],
+                gamma_x100: 100 + u16::from(bytes[offset + 5]),
+            });
+            offset += 6;
+        } else {
+            let end = offset + samples;
+            if end > bytes.len() {
+                return Err(ExtensionError::InvalidDisplayIdTransferCurve {
+                    offset: count_offset,
+                    reason: "curve exceeds payload",
+                });
+            }
+            curves.push(DisplayIdTransferCurve::Sampled {
+                deltas: bytes[offset + 1..end].to_vec(),
+            });
+            offset = end;
+        }
+    }
+    Ok(DisplayIdTransferCharacteristics {
+        identifier: block.revision >> 4,
+        first_curve_is_white: flags & 0x80 != 0,
+        individual_response_curves: flags & 0x40 != 0,
+        four_parameter_curves,
+        curves,
+    })
+}
+
 fn decode_adaptive_sync(
     block: &DisplayIdDataBlock,
 ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
@@ -4301,6 +4527,18 @@ pub enum ExtensionError {
     InvalidDisplayIdPowerSequencingLength {
         /// Actual payload length.
         length: usize,
+    },
+    /// A DisplayID Transfer Characteristics payload is empty.
+    InvalidDisplayIdTransferCharacteristicsLength {
+        /// Actual payload length.
+        length: usize,
+    },
+    /// A DisplayID Transfer Characteristics curve is malformed.
+    InvalidDisplayIdTransferCurve {
+        /// Byte offset of the curve's sample-count byte within the payload.
+        offset: usize,
+        /// Description of the invalid layout.
+        reason: &'static str,
     },
     /// A DisplayID Adaptive Sync refresh-rate range is invalid (zero or min > max).
     InvalidDisplayIdAdaptiveSyncRange {
@@ -4472,6 +4710,14 @@ impl std::fmt::Display for ExtensionError {
             Self::InvalidDisplayIdPowerSequencingLength { length } => write!(
                 f,
                 "DisplayID power sequencing payload length {length} is not 6 bytes"
+            ),
+            Self::InvalidDisplayIdTransferCharacteristicsLength { length } => write!(
+                f,
+                "DisplayID transfer characteristics payload length {length} is empty"
+            ),
+            Self::InvalidDisplayIdTransferCurve { offset, reason } => write!(
+                f,
+                "DisplayID transfer curve at offset {offset} is invalid: {reason}"
             ),
             Self::InvalidDisplayIdAdaptiveSyncRange {
                 min_refresh_hz,
@@ -5022,6 +5268,26 @@ impl EdidBlock {
         Ok(sequences)
     }
 
+    /// Read all Transfer Characteristics Data Blocks (Tag `0x0E`).
+    pub fn display_id_transfer_characteristics(
+        &self,
+    ) -> Result<Vec<DisplayIdTransferCharacteristics>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut characteristics = Vec::new();
+        for block in blocks {
+            if block.tag != 0x0E {
+                continue;
+            }
+            if let DisplayIdDataBlockView::TransferCharacteristics {
+                characteristics: curves,
+            } = block.view()?
+            {
+                characteristics.push(curves);
+            }
+        }
+        Ok(characteristics)
+    }
+
     /// Read detailed timings from this DisplayID extension block.
     pub fn display_id_detailed_timings(
         &self,
@@ -5494,9 +5760,9 @@ mod tests {
         DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
         DisplayIdOperatingMode, DisplayIdProductIdentification, DisplayIdRotationCapability,
         DisplayIdScanDirection, DisplayIdStereo3d, DisplayIdSubpixelLayout,
-        DisplayIdTiledDisplayTopology, DisplayIdTypeXTiming, DisplayIdVendorSpecific,
-        DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind,
-        ExtensionWriteError,
+        DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics, DisplayIdTransferCurve,
+        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
+        DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -7167,6 +7433,219 @@ mod tests {
             Err(ExtensionWriteError::InvalidDisplayIdPowerSequencingField {
                 field: "t6_min_units_10ms",
                 ..
+            })
+        ));
+    }
+
+    #[test]
+    fn display_id_transfer_characteristics_roundtrip_and_validation() {
+        fn encode(
+            characteristics: DisplayIdTransferCharacteristics,
+        ) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
+            DisplayIdDataBlockView::TransferCharacteristics { characteristics }.to_data_block()
+        }
+
+        // Sampled curve, identifier 3, first curve is white.
+        let block = DisplayIdDataBlock {
+            tag: 0x0E,
+            revision: 0x31,
+            payload: vec![0x80, 0x03, 0x00, 0x80],
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::TransferCharacteristics { characteristics } = &view else {
+            panic!("expected TransferCharacteristics view");
+        };
+        assert_eq!(characteristics.identifier, 3);
+        assert!(characteristics.first_curve_is_white);
+        assert!(!characteristics.individual_response_curves);
+        assert!(!characteristics.four_parameter_curves);
+        assert_eq!(
+            characteristics.curves,
+            vec![DisplayIdTransferCurve::Sampled {
+                deltas: vec![0x00, 0x80],
+            }]
+        );
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let read = did_block.display_id_transfer_characteristics().unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0], *characteristics);
+
+        // Two sampled curves.
+        let multi = DisplayIdDataBlock {
+            tag: 0x0E,
+            revision: 0x01,
+            payload: vec![0x40, 0x02, 0x00, 0x02, 0xFF],
+        };
+        let DisplayIdDataBlockView::TransferCharacteristics { characteristics } =
+            multi.view().unwrap()
+        else {
+            panic!("expected TransferCharacteristics view");
+        };
+        assert!(characteristics.individual_response_curves);
+        assert_eq!(
+            characteristics.curves,
+            vec![
+                DisplayIdTransferCurve::Sampled { deltas: vec![0x00] },
+                DisplayIdTransferCurve::Sampled { deltas: vec![0xFF] },
+            ]
+        );
+        assert_eq!(
+            DisplayIdDataBlockView::TransferCharacteristics { characteristics }
+                .to_data_block()
+                .unwrap(),
+            multi
+        );
+
+        // Four-parameter curve: A0-A3 = 16, 32, 48, 64; gamma 1.50.
+        let four = DisplayIdDataBlock {
+            tag: 0x0E,
+            revision: 0x01,
+            payload: vec![0x20, 0x05, 0x10, 0x20, 0x30, 0x40, 0x32],
+        };
+        let DisplayIdDataBlockView::TransferCharacteristics { characteristics } =
+            four.view().unwrap()
+        else {
+            panic!("expected TransferCharacteristics view");
+        };
+        assert!(characteristics.four_parameter_curves);
+        assert_eq!(
+            characteristics.curves,
+            vec![DisplayIdTransferCurve::FourParameter {
+                a0: 0x10,
+                a1: 0x20,
+                a2: 0x30,
+                a3: 0x40,
+                gamma_x100: 150,
+            }]
+        );
+        assert_eq!(
+            DisplayIdDataBlockView::TransferCharacteristics { characteristics }
+                .to_data_block()
+                .unwrap(),
+            four
+        );
+
+        let empty = DisplayIdDataBlock {
+            tag: 0x0E,
+            revision: 0,
+            payload: Vec::new(),
+        };
+        assert!(matches!(
+            empty.view(),
+            Err(ExtensionError::InvalidDisplayIdTransferCharacteristicsLength { length: 0 })
+        ));
+        for (payload, offset, reason) in [
+            (vec![0x00, 0x00], 1, "sample count is zero"),
+            (vec![0x00, 0x05, 0x01], 1, "curve exceeds payload"),
+            (
+                vec![0x20, 0x04, 0x01, 0x02, 0x03, 0x04],
+                1,
+                "four-parameter curve requires 5 samples",
+            ),
+            (vec![0x20, 0x05, 0x01], 1, "curve exceeds payload"),
+        ] {
+            let bad = DisplayIdDataBlock {
+                tag: 0x0E,
+                revision: 0,
+                payload,
+            };
+            assert!(matches!(
+                bad.view(),
+                Err(ExtensionError::InvalidDisplayIdTransferCurve {
+                    offset: actual_offset,
+                    reason: actual_reason,
+                }) if actual_offset == offset && actual_reason == reason
+            ));
+        }
+
+        let mut characteristics = DisplayIdTransferCharacteristics {
+            identifier: 16,
+            first_curve_is_white: false,
+            individual_response_curves: false,
+            four_parameter_curves: false,
+            curves: Vec::new(),
+        };
+        assert!(matches!(
+            encode(characteristics.clone()),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdTransferCharacteristicsField {
+                    field: "identifier",
+                    value: 16,
+                    maximum: 15,
+                }
+            )
+        ));
+        characteristics.identifier = 0;
+        characteristics.curves = vec![DisplayIdTransferCurve::FourParameter {
+            a0: 1,
+            a1: 2,
+            a2: 3,
+            a3: 4,
+            gamma_x100: 100,
+        }];
+        assert!(matches!(
+            encode(characteristics.clone()),
+            Err(ExtensionWriteError::InvalidDisplayIdTransferCurve {
+                index: 0,
+                reason: "sampled encoding cannot represent four-parameter curves",
+            })
+        ));
+        characteristics.four_parameter_curves = true;
+        characteristics.curves = vec![DisplayIdTransferCurve::FourParameter {
+            a0: 1,
+            a1: 2,
+            a2: 3,
+            a3: 4,
+            gamma_x100: 99,
+        }];
+        assert!(matches!(
+            encode(characteristics.clone()),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdTransferCharacteristicsField {
+                    field: "gamma_x100",
+                    value: 99,
+                    maximum: 355,
+                }
+            )
+        ));
+        characteristics.curves = vec![DisplayIdTransferCurve::FourParameter {
+            a0: 1,
+            a1: 2,
+            a2: 3,
+            a3: 4,
+            gamma_x100: 356,
+        }];
+        assert!(matches!(
+            encode(characteristics.clone()),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdTransferCharacteristicsField {
+                    field: "gamma_x100",
+                    value: 356,
+                    ..
+                }
+            )
+        ));
+        characteristics.four_parameter_curves = false;
+        characteristics.curves = vec![DisplayIdTransferCurve::Sampled {
+            deltas: vec![0; 255],
+        }];
+        assert!(matches!(
+            encode(characteristics.clone()),
+            Err(ExtensionWriteError::InvalidDisplayIdTransferCurve {
+                index: 0,
+                reason: "sampled curve has more than 254 deltas",
+            })
+        ));
+        characteristics.four_parameter_curves = true;
+        assert!(matches!(
+            encode(characteristics),
+            Err(ExtensionWriteError::InvalidDisplayIdTransferCurve {
+                index: 0,
+                reason: "four-parameter flag requires four-parameter curves",
             })
         ));
     }

@@ -41,8 +41,9 @@ pub use extensions::{
     DisplayIdInterfacePowerSequencing, DisplayIdOperatingMode, DisplayIdOrdering,
     DisplayIdProductIdentification, DisplayIdRotationCapability, DisplayIdScanDirection,
     DisplayIdStereo3d, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
-    DisplayIdType2Timing, DisplayIdType3Timing, DisplayIdType5Timing, DisplayIdType6SizeInfo,
-    DisplayIdType6Timing, DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
+    DisplayIdTransferCharacteristics, DisplayIdTransferCurve, DisplayIdType2Timing,
+    DisplayIdType3Timing, DisplayIdType5Timing, DisplayIdType6SizeInfo, DisplayIdType6Timing,
+    DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
     DisplayIdVideoTimingRangeLimits, DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind,
     ExtensionWriteError,
 };

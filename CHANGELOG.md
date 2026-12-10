@@ -25,6 +25,11 @@ All notable changes to `edid-seria` are documented here.
   microsecond helpers, the `InterfacePowerSequencing` view, the
   `display_id_interface_power_sequencing` accessor, and a typed encoder with
   field-range validation.
+- DisplayID Transfer Characteristics Data Block (tag `0x0E`):
+  `DisplayIdTransferCharacteristics` with the block identifier, white/individual
+  flags, and sampled or four-parameter curves; the `TransferCharacteristics`
+  view, the `display_id_transfer_characteristics` accessor, and a typed encoder
+  that validates curve shape and gamma ranges.
 
 ## [0.6.0] - 2026-12-10
 
