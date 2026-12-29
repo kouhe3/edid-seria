@@ -6,6 +6,13 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- CTA-861 VESA Display Device Data Block typed view (extended tag `0x02`):
+  `CtaVesaDisplayDevice` with interface type/version, content protection,
+  clock limits, native pixel format, orientation/rotation/scan flags,
+  sub-pixel layout, pixel pitch, dithering/audio/delay/frame-rate fields,
+  primary color depth, up to three additional primary chromaticities, response
+  time, overscan, the `cta_vesa_display_device_blocks` accessor, and a typed
+  encoder.
 - CTA-861 Native Video Resolution Data Block typed view (extended tag `0x08`):
   `CtaNativeVideoResolution` with the Short Video Reference classifier,
   optional image-size fields in millimetres or 0.1 mm units, the
@@ -21,6 +28,14 @@ All notable changes to `edid-seria` are documented here.
   gamut, optional chromaticities and brightness tone-mapping points), helper
   conversions to cd/m², the `cta_hdmi_forum_sbtm_blocks` accessor, and a typed
   encoder.
+- CTA-861 Room Configuration Data Block typed view (extended tag `0x13`):
+  `CtaRoomConfiguration` with flags, speaker presence mask, optional maximum
+  coordinates, optional signed fixed-point display position, the
+  `cta_room_configurations` accessor, and an encoder preserving trailing bytes.
+- CTA-861 Speaker Location Data Block typed view (extended tag `0x14`):
+  `CtaSpeakerLocationDataBlock` with `CtaSpeakerLocation` descriptors and
+  optional `CtaSpeakerCoordinates`, the `cta_speaker_location_blocks`
+  accessor, and a typed encoder.
 - DisplayID Product Serial Number (`0x0A`) and General Purpose ASCII String
   (`0x0B`) Data Blocks: `DisplayIdStringBlock` preserves raw string bytes with
   UTF-8/lossy helpers, typed views and encoders, and

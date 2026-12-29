@@ -929,6 +929,8 @@ pub enum CtaExtendedDataBlockView {
     VendorSpecificVideo(CtaVendorSpecificVideoBlock),
     /// Vendor-Specific Audio Data Block, extended tag 0x11.
     VendorSpecificAudio(CtaVendorSpecificAudioBlock),
+    /// VESA Display Device Data Block, extended tag 0x02.
+    VesaDisplayDevice(CtaVesaDisplayDevice),
     /// Colorimetry Data Block, extended tag 0x05.
     Colorimetry(CtaColorimetry),
     /// CTA-861 HDR Static Metadata Data Block, extended tag 0x06.
@@ -969,6 +971,10 @@ pub enum CtaExtendedDataBlockView {
     NativeVideoResolution(CtaNativeVideoResolution),
     /// CTA-861 HDMI Audio Data Block, extended tag 0x12.
     HdmiAudio(CtaHdmiAudio),
+    /// CTA-861 Room Configuration Data Block, extended tag 0x13.
+    RoomConfiguration(CtaRoomConfiguration),
+    /// CTA-861 Speaker Location Data Block, extended tag 0x14.
+    SpeakerLocation(CtaSpeakerLocationDataBlock),
     /// CTA Adaptive-Sync Data Block, extended tag 0x1A.
     AdaptiveSync(CtaAdaptiveSync),
     /// CTA InfoFrame Data Block, extended tag 0x20.
@@ -1356,6 +1362,567 @@ fn sbtm_pq_to_nits(pq: f32) -> f32 {
     (v / denominator).powf(1.0 / M1) * 10_000.0
 }
 
+/// A CTA-861 Room Configuration Data Block (extended tag `0x13`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaRoomConfiguration {
+    /// Block flags (byte 0): bit 7 display flag, bit 6 speaker flag, bit 5 SLD
+    /// flag, and bits 4..0 speaker count minus one when bit 6 is set.
+    pub flags: u8,
+    /// 24-bit speaker presence mask using the Speaker Allocation Data Block
+    /// bit layout.
+    pub speaker_presence_mask: CtaSpeakerAllocation,
+    /// Maximum X coordinate in decimetres, when present.
+    pub max_x_dm: Option<u8>,
+    /// Maximum Y coordinate in decimetres, when present.
+    pub max_y_dm: Option<u8>,
+    /// Maximum Z coordinate in decimetres, when present.
+    pub max_z_dm: Option<u8>,
+    /// Display X position as signed fixed-point (divide by 64 to normalize).
+    pub display_x: Option<i8>,
+    /// Display Y position as signed fixed-point (divide by 64 to normalize).
+    pub display_y: Option<i8>,
+    /// Display Z position as signed fixed-point (divide by 64 to normalize).
+    pub display_z: Option<i8>,
+    /// Original extended-tag-prefixed payload (`[0x13, ...]`).
+    pub raw: Vec<u8>,
+}
+
+impl CtaRoomConfiguration {
+    /// Return whether the display flag (bit 7) is set.
+    #[must_use]
+    pub const fn has_display_flag(&self) -> bool {
+        self.flags & 0x80 != 0
+    }
+
+    /// Return whether the block references a Speaker Location Data Block
+    /// (bit 5).
+    #[must_use]
+    pub const fn has_speaker_location_block(&self) -> bool {
+        self.flags & 0x20 != 0
+    }
+
+    /// Return the decoded speaker count when the speaker flag (bit 6) is set.
+    #[must_use]
+    pub const fn speaker_count(&self) -> Option<u8> {
+        if self.flags & 0x40 != 0 {
+            Some((self.flags & 0x1F) + 1)
+        } else {
+            None
+        }
+    }
+
+    /// Return the normalized display position when all three position bytes are
+    /// present.
+    #[must_use]
+    pub fn display_position(&self) -> Option<[f32; 3]> {
+        Some([
+            f32::from(self.display_x?) / 64.0,
+            f32::from(self.display_y?) / 64.0,
+            f32::from(self.display_z?) / 64.0,
+        ])
+    }
+}
+
+/// Normalized coordinates of a CTA Speaker Location descriptor (each byte is
+/// stored as signed fixed-point divided by 64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaSpeakerCoordinates {
+    /// Signed X coordinate encoded byte.
+    pub x: i8,
+    /// Signed Y coordinate encoded byte.
+    pub y: i8,
+    /// Signed Z coordinate encoded byte.
+    pub z: i8,
+}
+
+impl CtaSpeakerCoordinates {
+    /// Return the normalized `[x, y, z]` position.
+    #[must_use]
+    pub fn position(&self) -> [f32; 3] {
+        [
+            f32::from(self.x) / 64.0,
+            f32::from(self.y) / 64.0,
+            f32::from(self.z) / 64.0,
+        ]
+    }
+}
+
+/// One descriptor in a CTA-861 Speaker Location Data Block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaSpeakerLocation {
+    /// Raw descriptor flags byte: bit 6 coordinate present, bit 5 active,
+    /// bits 4..0 channel index.
+    pub flags: u8,
+    /// Raw speaker-location byte; bits 4..0 hold the location code.
+    pub location: u8,
+    /// Optional explicit coordinates carried by a five-byte descriptor.
+    pub coordinates: Option<CtaSpeakerCoordinates>,
+}
+
+impl CtaSpeakerLocation {
+    /// Channel index (bits 4..0).
+    #[must_use]
+    pub const fn channel_index(&self) -> u8 {
+        self.flags & 0x1F
+    }
+
+    /// Whether the channel is marked active (bit 5).
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.flags & 0x20 != 0
+    }
+
+    /// Whether the coordinate-present flag (bit 6) is set.
+    #[must_use]
+    pub const fn coordinates_present(&self) -> bool {
+        self.flags & 0x40 != 0
+    }
+
+    /// Speaker location code (bits 4..0 of the location byte).
+    #[must_use]
+    pub const fn location_code(&self) -> u8 {
+        self.location & 0x1F
+    }
+}
+
+/// A CTA-861 Speaker Location Data Block (extended tag `0x14`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaSpeakerLocationDataBlock {
+    /// Speaker location descriptors in source order.
+    pub entries: Vec<CtaSpeakerLocation>,
+}
+
+/// Interface type carried by a CTA VESA Display Device Data Block (byte 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaDisplayInterface {
+    /// Analog interface with a subtype.
+    Analog(CtaVesaAnalogInterface),
+    /// LVDS with the encoded lane count.
+    Lvds {
+        /// Encoded lane count (0..=15).
+        lanes: u8,
+    },
+    /// RSDS with the encoded lane count.
+    Rsds {
+        /// Encoded lane count (0..=15).
+        lanes: u8,
+    },
+    /// DVI-D with the encoded channel count.
+    DviD {
+        /// Encoded channel count (0..=15).
+        channels: u8,
+    },
+    /// DVI-I analog.
+    DviIAnalog,
+    /// DVI-I digital with the encoded channel count.
+    DviIDigital {
+        /// Encoded channel count (0..=15).
+        channels: u8,
+    },
+    /// HDMI-A.
+    HdmiA,
+    /// HDMI-B.
+    HdmiB,
+    /// MDDI with the encoded channel count.
+    Mddi {
+        /// Encoded channel count (0..=15).
+        channels: u8,
+    },
+    /// DisplayPort with the encoded channel count.
+    DisplayPort {
+        /// Encoded channel count (0..=15).
+        channels: u8,
+    },
+    /// IEEE-1394.
+    Ieee1394,
+    /// M1 analog.
+    M1Analog,
+    /// M1 digital with the encoded channel count.
+    M1Digital {
+        /// Encoded channel count (0..=15).
+        channels: u8,
+    },
+    /// Reserved interface code and low nibble.
+    Reserved {
+        /// High-nibble interface code (13..=15).
+        code: u8,
+        /// Low-nibble detail value.
+        detail: u8,
+    },
+}
+
+impl CtaVesaDisplayInterface {
+    const fn decode(byte: u8) -> Self {
+        let code = byte >> 4;
+        let detail = byte & 0x0F;
+        match code {
+            0 => Self::Analog(match detail {
+                0 => CtaVesaAnalogInterface::Vga15Hd,
+                1 => CtaVesaAnalogInterface::NaviV,
+                2 => CtaVesaAnalogInterface::NaviD,
+                other => CtaVesaAnalogInterface::Reserved(other),
+            }),
+            1 => Self::Lvds { lanes: detail },
+            2 => Self::Rsds { lanes: detail },
+            3 => Self::DviD { channels: detail },
+            4 => Self::DviIAnalog,
+            5 => Self::DviIDigital { channels: detail },
+            6 => Self::HdmiA,
+            7 => Self::HdmiB,
+            8 => Self::Mddi { channels: detail },
+            9 => Self::DisplayPort { channels: detail },
+            10 => Self::Ieee1394,
+            11 => Self::M1Analog,
+            12 => Self::M1Digital { channels: detail },
+            _ => Self::Reserved { code, detail },
+        }
+    }
+
+    const fn encode(self) -> u8 {
+        match self {
+            Self::Analog(subtype) => match subtype {
+                CtaVesaAnalogInterface::Vga15Hd => 0,
+                CtaVesaAnalogInterface::NaviV => 1,
+                CtaVesaAnalogInterface::NaviD => 2,
+                CtaVesaAnalogInterface::Reserved(value) => value & 0x0F,
+            },
+            Self::Lvds { lanes } => 0x10 | (lanes & 0x0F),
+            Self::Rsds { lanes } => 0x20 | (lanes & 0x0F),
+            Self::DviD { channels } => 0x30 | (channels & 0x0F),
+            Self::DviIAnalog => 0x40,
+            Self::DviIDigital { channels } => 0x50 | (channels & 0x0F),
+            Self::HdmiA => 0x60,
+            Self::HdmiB => 0x70,
+            Self::Mddi { channels } => 0x80 | (channels & 0x0F),
+            Self::DisplayPort { channels } => 0x90 | (channels & 0x0F),
+            Self::Ieee1394 => 0xA0,
+            Self::M1Analog => 0xB0,
+            Self::M1Digital { channels } => 0xC0 | (channels & 0x0F),
+            Self::Reserved { code, detail } => ((code & 0x0F) << 4) | (detail & 0x0F),
+        }
+    }
+}
+
+/// Analog interface subtype in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaAnalogInterface {
+    /// 15HD/VGA.
+    Vga15Hd,
+    /// VESA NAVI-V (15HD).
+    NaviV,
+    /// VESA NAVI-D.
+    NaviD,
+    /// Reserved subtype.
+    Reserved(u8),
+}
+
+/// Content protection support in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaContentProtection {
+    /// No content protection (code 0).
+    None,
+    /// HDCP (code 1).
+    Hdcp,
+    /// DTCP (code 2).
+    Dtcp,
+    /// DPCP (code 3).
+    Dpcp,
+    /// Reserved byte value.
+    Reserved(u8),
+}
+
+impl CtaVesaContentProtection {
+    const fn from_byte(byte: u8) -> Self {
+        match byte {
+            0 => Self::None,
+            1 => Self::Hdcp,
+            2 => Self::Dtcp,
+            3 => Self::Dpcp,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_byte(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Hdcp => 1,
+            Self::Dtcp => 2,
+            Self::Dpcp => 3,
+            Self::Reserved(value) => value,
+        }
+    }
+}
+
+/// Default orientation code in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaDefaultOrientation {
+    /// Landscape.
+    Landscape,
+    /// Portrait.
+    Portrait,
+    /// Not fixed.
+    NotFixed,
+    /// Undefined.
+    Undefined,
+}
+
+/// Rotation capability code in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaRotationCapability {
+    /// No rotation.
+    None,
+    /// 90 degrees clockwise.
+    Clockwise90,
+    /// 90 degrees counterclockwise.
+    CounterClockwise90,
+    /// Either direction.
+    EitherDirection,
+}
+
+/// Zero-pixel location code in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaZeroPixelLocation {
+    /// Upper left.
+    UpperLeft,
+    /// Upper right.
+    UpperRight,
+    /// Lower left.
+    LowerLeft,
+    /// Lower right.
+    LowerRight,
+}
+
+/// Scan direction code in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaScanDirection {
+    /// Not defined.
+    NotDefined,
+    /// Fast scan on the major (long) axis.
+    MajorAxisFast,
+    /// Fast scan on the minor (short) axis.
+    MinorAxisFast,
+    /// Reserved value 3.
+    Reserved,
+}
+
+/// Sub-pixel layout code in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaSubpixelLayout {
+    /// Not defined.
+    NotDefined,
+    /// RGB vertical stripes.
+    RgbVerticalStripes,
+    /// RGB horizontal stripes.
+    RgbHorizontalStripes,
+    /// Vertical stripes using primary order.
+    VerticalStripesPrimaryOrder,
+    /// Horizontal stripes using primary order.
+    HorizontalStripesPrimaryOrder,
+    /// Quad sub-pixels with red at top left.
+    QuadRedTopLeft,
+    /// Quad sub-pixels with red at bottom left.
+    QuadRedBottomLeft,
+    /// Delta (triad) RGB sub-pixels.
+    DeltaRgbTriad,
+    /// Mosaic.
+    Mosaic,
+    /// Quad sub-pixels, RGB plus one additional color.
+    QuadRgbPlusOne,
+    /// Five sub-pixels, RGB plus two additional colors.
+    FiveSubpixelsRgbPlusTwo,
+    /// Six sub-pixels, RGB plus three additional colors.
+    SixSubpixelsRgbPlusThree,
+    /// Clairvoyante PenTile matrix layout.
+    ClairvoyantePentile,
+    /// Reserved layout byte.
+    Reserved(u8),
+}
+
+impl CtaVesaSubpixelLayout {
+    const fn from_byte(byte: u8) -> Self {
+        match byte {
+            0 => Self::NotDefined,
+            1 => Self::RgbVerticalStripes,
+            2 => Self::RgbHorizontalStripes,
+            3 => Self::VerticalStripesPrimaryOrder,
+            4 => Self::HorizontalStripesPrimaryOrder,
+            5 => Self::QuadRedTopLeft,
+            6 => Self::QuadRedBottomLeft,
+            7 => Self::DeltaRgbTriad,
+            8 => Self::Mosaic,
+            9 => Self::QuadRgbPlusOne,
+            10 => Self::FiveSubpixelsRgbPlusTwo,
+            11 => Self::SixSubpixelsRgbPlusThree,
+            12 => Self::ClairvoyantePentile,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_byte(self) -> u8 {
+        match self {
+            Self::NotDefined => 0,
+            Self::RgbVerticalStripes => 1,
+            Self::RgbHorizontalStripes => 2,
+            Self::VerticalStripesPrimaryOrder => 3,
+            Self::HorizontalStripesPrimaryOrder => 4,
+            Self::QuadRedTopLeft => 5,
+            Self::QuadRedBottomLeft => 6,
+            Self::DeltaRgbTriad => 7,
+            Self::Mosaic => 8,
+            Self::QuadRgbPlusOne => 9,
+            Self::FiveSubpixelsRgbPlusTwo => 10,
+            Self::SixSubpixelsRgbPlusThree => 11,
+            Self::ClairvoyantePentile => 12,
+            Self::Reserved(value) => value,
+        }
+    }
+}
+
+/// Dithering mode in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaDithering {
+    /// None.
+    None,
+    /// Spatial.
+    Spatial,
+    /// Temporal.
+    Temporal,
+    /// Spatial and temporal.
+    SpatialAndTemporal,
+}
+
+/// Frame-rate conversion mode in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVesaFrameRateConversion {
+    /// None.
+    None,
+    /// Single buffering.
+    SingleBuffering,
+    /// Double buffering.
+    DoubleBuffering,
+    /// Advanced frame rate conversion.
+    Advanced,
+}
+
+/// One additional primary chromaticity in a CTA VESA Display Device Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaVesaChromaticity {
+    /// Raw 10-bit x coordinate (decoded value is `x_raw / 1024`).
+    pub x_raw: u16,
+    /// Raw 10-bit y coordinate (decoded value is `y_raw / 1024`).
+    pub y_raw: u16,
+}
+
+impl CtaVesaChromaticity {
+    /// Decode the x chromaticity coordinate.
+    #[must_use]
+    pub fn x(&self) -> f32 {
+        f32::from(self.x_raw) / 1024.0
+    }
+
+    /// Decode the y chromaticity coordinate.
+    #[must_use]
+    pub fn y(&self) -> f32 {
+        f32::from(self.y_raw) / 1024.0
+    }
+}
+
+/// A CTA-861 VESA Display Device Data Block (extended tag `0x02`, 30-byte
+/// payload after the extended tag).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaVesaDisplayDevice {
+    /// Interface type (byte 0).
+    pub interface: CtaVesaDisplayInterface,
+    /// Interface standard version major nibble (byte 1 high nibble).
+    pub interface_version_major: u8,
+    /// Interface standard version minor nibble (byte 1 low nibble).
+    pub interface_version_minor: u8,
+    /// Content protection support (byte 2).
+    pub content_protection: CtaVesaContentProtection,
+    /// Minimum clock frequency in MHz (byte 3 bits 7..2).
+    pub min_clock_mhz: u8,
+    /// Maximum clock frequency in MHz (byte 3 bits 1..0 and byte 4).
+    pub max_clock_mhz: u16,
+    /// Device native pixel width (bytes 5..=6).
+    pub native_width: u16,
+    /// Device native pixel height (bytes 7..=8).
+    pub native_height: u16,
+    /// Aspect ratio byte (decoded ratio is `(100 + value) / 100`).
+    pub aspect_ratio_raw: u8,
+    /// Default orientation (byte 10 bits 7..6).
+    pub default_orientation: CtaVesaDefaultOrientation,
+    /// Rotation capability (byte 10 bits 5..4).
+    pub rotation_capability: CtaVesaRotationCapability,
+    /// Zero-pixel location (byte 10 bits 3..2).
+    pub zero_pixel_location: CtaVesaZeroPixelLocation,
+    /// Scan direction (byte 10 bits 1..0).
+    pub scan_direction: CtaVesaScanDirection,
+    /// Sub-pixel layout (byte 11).
+    pub subpixel_layout: CtaVesaSubpixelLayout,
+    /// Horizontal dot/pixel pitch in hundredths of a millimetre (byte 12).
+    pub horizontal_pitch_hundredths_mm: u8,
+    /// Vertical dot/pixel pitch in hundredths of a millimetre (byte 13).
+    pub vertical_pitch_hundredths_mm: u8,
+    /// Dithering mode (byte 14 bits 7..6).
+    pub dithering: CtaVesaDithering,
+    /// Direct drive flag (byte 14 bit 5).
+    pub direct_drive: bool,
+    /// Overdrive not recommended flag (byte 14 bit 4).
+    pub overdrive_not_recommended: bool,
+    /// Deinterlacing support flag (byte 14 bit 3).
+    pub deinterlacing: bool,
+    /// Audio support flag (byte 15 bit 7).
+    pub audio_support: bool,
+    /// Separate audio inputs provided flag (byte 15 bit 6).
+    pub separate_audio_inputs: bool,
+    /// Audio input override flag (byte 15 bit 5).
+    pub audio_input_override: bool,
+    /// Raw audio delay byte (byte 16); use
+    /// [`Self::audio_delay_ms`] for the signed two-millisecond decoding.
+    pub audio_delay_raw: u8,
+    /// Frame-rate conversion mode (byte 17 bits 7..6).
+    pub frame_rate_conversion: CtaVesaFrameRateConversion,
+    /// Frame-rate deviation in frames per second (byte 17 bits 5..0).
+    pub frame_rate_deviation_fps: u8,
+    /// Nominal frame rate in frames per second (byte 18).
+    pub nominal_frame_rate_fps: u8,
+    /// Interface color bit depth in bits per channel (byte 19 high nibble + 1).
+    pub interface_color_depth_bpc: u8,
+    /// Display color bit depth in bits per channel (byte 19 low nibble + 1).
+    pub display_color_depth_bpc: u8,
+    /// Additional primary chromaticities (up to three, bytes 20..=27).
+    pub additional_primaries: Vec<CtaVesaChromaticity>,
+    /// Response time in milliseconds (byte 28 bits 6..0).
+    pub response_time_ms: u8,
+    /// Whether the response time is white-to-black (byte 28 bit 7).
+    pub response_time_white_to_black: bool,
+    /// Horizontal overscan percentage (byte 29 high nibble).
+    pub horizontal_overscan_percent: u8,
+    /// Vertical overscan percentage (byte 29 low nibble).
+    pub vertical_overscan_percent: u8,
+}
+
+impl CtaVesaDisplayDevice {
+    /// Decode the raw audio delay byte into signed milliseconds, where `None`
+    /// means the byte is zero (no delay information).
+    #[must_use]
+    pub const fn audio_delay_ms(&self) -> Option<i16> {
+        if self.audio_delay_raw == 0 {
+            None
+        } else if self.audio_delay_raw & 0x80 != 0 {
+            Some((self.audio_delay_raw as i16 & 0x7F) * 2)
+        } else {
+            Some(-((self.audio_delay_raw as i16 & 0x7F) * 2))
+        }
+    }
+
+    /// Return the decoded aspect ratio (`(100 + raw) / 100`).
+    #[must_use]
+    pub fn aspect_ratio(&self) -> f32 {
+        (f32::from(self.aspect_ratio_raw) + 100.0) / 100.0
+    }
+}
+
 /// Resolved CTA-861 YCbCr 4:2:0 video capabilities for a CTA data collection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CtaY420Support {
@@ -1557,7 +2124,10 @@ const CTA_EXT_INFO_FRAME_DATA_BLOCK: u8 = 0x20;
 const CTA_EXT_HDMI_FORUM_EEODB: u8 = 0x78;
 const CTA_EXT_HDMI_FORUM_SCDB: u8 = 0x79;
 const CTA_EXT_NATIVE_VIDEO_RESOLUTION: u8 = 0x08;
+const CTA_EXT_VESA_DISPLAY_DEVICE: u8 = 0x02;
 const CTA_EXT_VTDB_TYPE_8: u8 = 0x23;
+const CTA_EXT_ROOM_CONFIGURATION: u8 = 0x13;
+const CTA_EXT_SPEAKER_LOCATION: u8 = 0x14;
 const CTA_EXT_HDMI_FORUM_SBTM: u8 = 0x7A;
 const DOLBY_OUI: [u8; 3] = [0x46, 0xD0, 0x00];
 const HDR10_PLUS_OUI: [u8; 3] = [0x8B, 0x84, 0x90];
@@ -1993,6 +2563,192 @@ fn decode_hdmi_forum_sbtm(payload: &[u8]) -> Result<CtaHdmiForumSbtm, ExtensionE
             chromaticities,
             brightness,
         }),
+    })
+}
+
+fn decode_room_configuration(payload: &[u8]) -> Result<CtaRoomConfiguration, ExtensionError> {
+    if payload.len() < 5 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_ROOM_CONFIGURATION,
+            length: payload.len(),
+            minimum: 5,
+        });
+    }
+    let body = &payload[1..];
+    let flags = body[0];
+    let speaker_presence_mask = CtaSpeakerAllocation {
+        raw_mask: [body[1], body[2], body[3]],
+    };
+    let (max_x_dm, max_y_dm, max_z_dm) = if body.len() >= 7 {
+        (Some(body[4]), Some(body[5]), Some(body[6]))
+    } else {
+        (None, None, None)
+    };
+    let (display_x, display_y, display_z) = if body.len() >= 10 {
+        (
+            Some(body[7] as i8),
+            Some(body[8] as i8),
+            Some(body[9] as i8),
+        )
+    } else {
+        (None, None, None)
+    };
+    Ok(CtaRoomConfiguration {
+        flags,
+        speaker_presence_mask,
+        max_x_dm,
+        max_y_dm,
+        max_z_dm,
+        display_x,
+        display_y,
+        display_z,
+        raw: payload.to_vec(),
+    })
+}
+
+fn decode_speaker_location(payload: &[u8]) -> Result<CtaSpeakerLocationDataBlock, ExtensionError> {
+    if payload.len() < 3 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_SPEAKER_LOCATION,
+            length: payload.len(),
+            minimum: 3,
+        });
+    }
+    let body = &payload[1..];
+    let mut entries = Vec::new();
+    let mut offset = 0usize;
+    while offset < body.len() {
+        if body.len() - offset < 2 {
+            return Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: CTA_EXT_SPEAKER_LOCATION,
+                length: payload.len(),
+                minimum: 1 + offset + 2,
+            });
+        }
+        let flags = body[offset];
+        let location = body[offset + 1];
+        let coordinates = if flags & 0x40 != 0 && body.len() - offset >= 5 {
+            Some(CtaSpeakerCoordinates {
+                x: body[offset + 2] as i8,
+                y: body[offset + 3] as i8,
+                z: body[offset + 4] as i8,
+            })
+        } else {
+            None
+        };
+        offset += if coordinates.is_some() { 5 } else { 2 };
+        entries.push(CtaSpeakerLocation {
+            flags,
+            location,
+            coordinates,
+        });
+    }
+    Ok(CtaSpeakerLocationDataBlock { entries })
+}
+
+fn decode_vesa_display_device(payload: &[u8]) -> Result<CtaVesaDisplayDevice, ExtensionError> {
+    if payload.len() != 31 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_VESA_DISPLAY_DEVICE,
+            length: payload.len(),
+            minimum: 31,
+        });
+    }
+    let x = &payload[1..];
+    let orientation = x[0x0A];
+    let default_orientation = match (orientation >> 6) & 0x03 {
+        0 => CtaVesaDefaultOrientation::Landscape,
+        1 => CtaVesaDefaultOrientation::Portrait,
+        2 => CtaVesaDefaultOrientation::NotFixed,
+        _ => CtaVesaDefaultOrientation::Undefined,
+    };
+    let rotation_capability = match (orientation >> 4) & 0x03 {
+        0 => CtaVesaRotationCapability::None,
+        1 => CtaVesaRotationCapability::Clockwise90,
+        2 => CtaVesaRotationCapability::CounterClockwise90,
+        _ => CtaVesaRotationCapability::EitherDirection,
+    };
+    let zero_pixel_location = match (orientation >> 2) & 0x03 {
+        0 => CtaVesaZeroPixelLocation::UpperLeft,
+        1 => CtaVesaZeroPixelLocation::UpperRight,
+        2 => CtaVesaZeroPixelLocation::LowerLeft,
+        _ => CtaVesaZeroPixelLocation::LowerRight,
+    };
+    let scan_direction = match orientation & 0x03 {
+        0 => CtaVesaScanDirection::NotDefined,
+        1 => CtaVesaScanDirection::MajorAxisFast,
+        2 => CtaVesaScanDirection::MinorAxisFast,
+        _ => CtaVesaScanDirection::Reserved,
+    };
+    let dithering_byte = x[0x0E];
+    let dithering = match dithering_byte >> 6 {
+        0 => CtaVesaDithering::None,
+        1 => CtaVesaDithering::Spatial,
+        2 => CtaVesaDithering::Temporal,
+        _ => CtaVesaDithering::SpatialAndTemporal,
+    };
+    let frame_rate_byte = x[0x11];
+    let frame_rate_conversion = match frame_rate_byte >> 6 {
+        0 => CtaVesaFrameRateConversion::None,
+        1 => CtaVesaFrameRateConversion::SingleBuffering,
+        2 => CtaVesaFrameRateConversion::DoubleBuffering,
+        _ => CtaVesaFrameRateConversion::Advanced,
+    };
+    let count = usize::from(x[0x15] & 0x03);
+    let mut additional_primaries = Vec::with_capacity(count);
+    if count >= 1 {
+        additional_primaries.push(CtaVesaChromaticity {
+            x_raw: (u16::from(x[0x16]) << 2) | u16::from(x[0x14] >> 6),
+            y_raw: (u16::from(x[0x17]) << 2) | u16::from((x[0x14] >> 4) & 0x03),
+        });
+    }
+    if count >= 2 {
+        additional_primaries.push(CtaVesaChromaticity {
+            x_raw: (u16::from(x[0x18]) << 2) | u16::from((x[0x14] >> 2) & 0x03),
+            y_raw: (u16::from(x[0x19]) << 2) | u16::from(x[0x14] & 0x03),
+        });
+    }
+    if count >= 3 {
+        additional_primaries.push(CtaVesaChromaticity {
+            x_raw: (u16::from(x[0x1A]) << 2) | u16::from(x[0x15] >> 6),
+            y_raw: (u16::from(x[0x1B]) << 2) | u16::from((x[0x15] >> 4) & 0x03),
+        });
+    }
+    Ok(CtaVesaDisplayDevice {
+        interface: CtaVesaDisplayInterface::decode(x[0]),
+        interface_version_major: x[1] >> 4,
+        interface_version_minor: x[1] & 0x0F,
+        content_protection: CtaVesaContentProtection::from_byte(x[2]),
+        min_clock_mhz: x[3] >> 2,
+        max_clock_mhz: (u16::from(x[3] & 0x03) << 8) | u16::from(x[4]),
+        native_width: u16::from_le_bytes([x[5], x[6]]),
+        native_height: u16::from_le_bytes([x[7], x[8]]),
+        aspect_ratio_raw: x[9],
+        default_orientation,
+        rotation_capability,
+        zero_pixel_location,
+        scan_direction,
+        subpixel_layout: CtaVesaSubpixelLayout::from_byte(x[0x0B]),
+        horizontal_pitch_hundredths_mm: x[0x0C],
+        vertical_pitch_hundredths_mm: x[0x0D],
+        dithering,
+        direct_drive: dithering_byte & 0x20 != 0,
+        overdrive_not_recommended: dithering_byte & 0x10 != 0,
+        deinterlacing: dithering_byte & 0x08 != 0,
+        audio_support: x[0x0F] & 0x80 != 0,
+        separate_audio_inputs: x[0x0F] & 0x40 != 0,
+        audio_input_override: x[0x0F] & 0x20 != 0,
+        audio_delay_raw: x[0x10],
+        frame_rate_conversion,
+        frame_rate_deviation_fps: frame_rate_byte & 0x3F,
+        nominal_frame_rate_fps: x[0x12],
+        interface_color_depth_bpc: (x[0x13] >> 4) + 1,
+        display_color_depth_bpc: (x[0x13] & 0x0F) + 1,
+        additional_primaries,
+        response_time_ms: x[0x1C] & 0x7F,
+        response_time_white_to_black: x[0x1C] & 0x80 != 0,
+        horizontal_overscan_percent: x[0x1D] >> 4,
+        vertical_overscan_percent: x[0x1D] & 0x0F,
     })
 }
 
@@ -2878,6 +3634,284 @@ fn encode_hdmi_forum_sbtm(block: &CtaHdmiForumSbtm) -> Result<CtaDataBlock, Exte
     Ok(CtaDataBlock { tag: 7, payload })
 }
 
+fn encode_room_configuration(
+    block: &CtaRoomConfiguration,
+) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let raw = &block.raw;
+    if raw.first().copied() != Some(CTA_EXT_ROOM_CONFIGURATION) {
+        return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+            expected_tag: CTA_EXT_ROOM_CONFIGURATION,
+            actual_tag: raw.first().copied(),
+            length: raw.len(),
+        });
+    }
+    if raw.len() < 5 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: 5,
+        });
+    }
+    let mut payload = raw.clone();
+    payload[1] = block.flags;
+    payload[2..5].copy_from_slice(&block.speaker_presence_mask.raw_mask);
+    let max_coordinates = [block.max_x_dm, block.max_y_dm, block.max_z_dm];
+    let has_any_max = max_coordinates.iter().any(Option::is_some);
+    if has_any_max && !max_coordinates.iter().all(Option::is_some) {
+        return Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout {
+            reason: "maximum coordinates must be all present or all absent",
+        });
+    }
+    if has_any_max {
+        if payload.len() < 8 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 8,
+            });
+        }
+        payload[5] = block.max_x_dm.unwrap_or(0);
+        payload[6] = block.max_y_dm.unwrap_or(0);
+        payload[7] = block.max_z_dm.unwrap_or(0);
+    } else if payload.len() > 5 {
+        return Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout {
+            reason: "raw payload carries maximum coordinates the view does not represent",
+        });
+    }
+    let display_position = [block.display_x, block.display_y, block.display_z];
+    let has_any_position = display_position.iter().any(Option::is_some);
+    if has_any_position && !display_position.iter().all(Option::is_some) {
+        return Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout {
+            reason: "display position bytes must be all present or all absent",
+        });
+    }
+    if has_any_position {
+        if !has_any_max {
+            return Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout {
+                reason: "display position requires maximum coordinates",
+            });
+        }
+        if payload.len() < 11 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 11,
+            });
+        }
+        payload[8] = block.display_x.unwrap_or(0) as u8;
+        payload[9] = block.display_y.unwrap_or(0) as u8;
+        payload[10] = block.display_z.unwrap_or(0) as u8;
+    } else if payload.len() > 8 {
+        return Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout {
+            reason: "raw payload carries display position bytes the view does not represent",
+        });
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_speaker_location(
+    block: &CtaSpeakerLocationDataBlock,
+) -> Result<CtaDataBlock, ExtensionWriteError> {
+    if block.entries.is_empty() {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: 1,
+            minimum: 3,
+        });
+    }
+    let mut payload = Vec::with_capacity(1 + block.entries.len() * 5);
+    payload.push(CTA_EXT_SPEAKER_LOCATION);
+    for entry in &block.entries {
+        if entry.coordinates.is_some() && entry.flags & 0x40 == 0 {
+            return Err(ExtensionWriteError::InvalidCtaSpeakerLocationLayout {
+                reason: "coordinates require the coordinate-present flag",
+            });
+        }
+        payload.push(entry.flags);
+        payload.push(entry.location);
+        if let Some(coordinates) = entry.coordinates {
+            payload.push(coordinates.x as u8);
+            payload.push(coordinates.y as u8);
+            payload.push(coordinates.z as u8);
+        }
+    }
+    if payload.len() > 0x1F {
+        return Err(ExtensionWriteError::CtaPayloadTooLong {
+            length: payload.len(),
+            maximum: 0x1F,
+        });
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_vesa_display_device(
+    block: &CtaVesaDisplayDevice,
+) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let check_u8 = |field: &'static str, value: u8, maximum: u8| {
+        if value > maximum {
+            Err(ExtensionWriteError::InvalidCtaField {
+                field,
+                value,
+                maximum,
+            })
+        } else {
+            Ok(())
+        }
+    };
+    check_u8("interface_version_major", block.interface_version_major, 15)?;
+    check_u8("interface_version_minor", block.interface_version_minor, 15)?;
+    check_u8("min_clock_mhz", block.min_clock_mhz, 63)?;
+    if block.max_clock_mhz > 1023 {
+        return Err(ExtensionWriteError::InvalidCtaU16Field {
+            field: "max_clock_mhz",
+            value: block.max_clock_mhz,
+            maximum: 1023,
+        });
+    }
+    if block.additional_primaries.len() > 3 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "additional_primaries",
+            value: block.additional_primaries.len().min(255) as u8,
+            maximum: 3,
+        });
+    }
+    check_u8(
+        "interface_color_depth_bpc",
+        block.interface_color_depth_bpc,
+        16,
+    )?;
+    if block.interface_color_depth_bpc == 0 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "interface_color_depth_bpc",
+            value: 0,
+            maximum: 16,
+        });
+    }
+    check_u8("display_color_depth_bpc", block.display_color_depth_bpc, 16)?;
+    if block.display_color_depth_bpc == 0 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "display_color_depth_bpc",
+            value: 0,
+            maximum: 16,
+        });
+    }
+    check_u8("response_time_ms", block.response_time_ms, 127)?;
+    check_u8(
+        "horizontal_overscan_percent",
+        block.horizontal_overscan_percent,
+        15,
+    )?;
+    check_u8(
+        "vertical_overscan_percent",
+        block.vertical_overscan_percent,
+        15,
+    )?;
+    for point in &block.additional_primaries {
+        if point.x_raw > 1023 {
+            return Err(ExtensionWriteError::InvalidCtaU16Field {
+                field: "chromaticity_x",
+                value: point.x_raw,
+                maximum: 1023,
+            });
+        }
+        if point.y_raw > 1023 {
+            return Err(ExtensionWriteError::InvalidCtaU16Field {
+                field: "chromaticity_y",
+                value: point.y_raw,
+                maximum: 1023,
+            });
+        }
+    }
+    let orientation = (match block.default_orientation {
+        CtaVesaDefaultOrientation::Landscape => 0,
+        CtaVesaDefaultOrientation::Portrait => 1,
+        CtaVesaDefaultOrientation::NotFixed => 2,
+        CtaVesaDefaultOrientation::Undefined => 3,
+    } << 6)
+        | (match block.rotation_capability {
+            CtaVesaRotationCapability::None => 0,
+            CtaVesaRotationCapability::Clockwise90 => 1,
+            CtaVesaRotationCapability::CounterClockwise90 => 2,
+            CtaVesaRotationCapability::EitherDirection => 3,
+        } << 4)
+        | (match block.zero_pixel_location {
+            CtaVesaZeroPixelLocation::UpperLeft => 0,
+            CtaVesaZeroPixelLocation::UpperRight => 1,
+            CtaVesaZeroPixelLocation::LowerLeft => 2,
+            CtaVesaZeroPixelLocation::LowerRight => 3,
+        } << 2)
+        | match block.scan_direction {
+            CtaVesaScanDirection::NotDefined => 0,
+            CtaVesaScanDirection::MajorAxisFast => 1,
+            CtaVesaScanDirection::MinorAxisFast => 2,
+            CtaVesaScanDirection::Reserved => 3,
+        };
+    let dithering = match block.dithering {
+        CtaVesaDithering::None => 0,
+        CtaVesaDithering::Spatial => 1,
+        CtaVesaDithering::Temporal => 2,
+        CtaVesaDithering::SpatialAndTemporal => 3,
+    };
+    let dithering_byte = (dithering << 6)
+        | (u8::from(block.direct_drive) << 5)
+        | (u8::from(block.overdrive_not_recommended) << 4)
+        | (u8::from(block.deinterlacing) << 3);
+    let audio_flags = (u8::from(block.audio_support) << 7)
+        | (u8::from(block.separate_audio_inputs) << 6)
+        | (u8::from(block.audio_input_override) << 5);
+    let frame_rate_conversion = match block.frame_rate_conversion {
+        CtaVesaFrameRateConversion::None => 0,
+        CtaVesaFrameRateConversion::SingleBuffering => 1,
+        CtaVesaFrameRateConversion::DoubleBuffering => 2,
+        CtaVesaFrameRateConversion::Advanced => 3,
+    };
+    let mut payload = Vec::with_capacity(31);
+    payload.push(CTA_EXT_VESA_DISPLAY_DEVICE);
+    payload.push(block.interface.encode());
+    payload.push((block.interface_version_major << 4) | block.interface_version_minor);
+    payload.push(block.content_protection.to_byte());
+    payload.push((block.min_clock_mhz << 2) | ((block.max_clock_mhz >> 8) & 0x03) as u8);
+    payload.push((block.max_clock_mhz & 0xFF) as u8);
+    payload.extend_from_slice(&block.native_width.to_le_bytes());
+    payload.extend_from_slice(&block.native_height.to_le_bytes());
+    payload.push(block.aspect_ratio_raw);
+    payload.push(orientation);
+    payload.push(block.subpixel_layout.to_byte());
+    payload.push(block.horizontal_pitch_hundredths_mm);
+    payload.push(block.vertical_pitch_hundredths_mm);
+    payload.push(dithering_byte);
+    payload.push(audio_flags);
+    payload.push(block.audio_delay_raw);
+    payload.push((frame_rate_conversion << 6) | (block.frame_rate_deviation_fps & 0x3F));
+    payload.push(block.nominal_frame_rate_fps);
+    payload
+        .push(((block.interface_color_depth_bpc - 1) << 4) | (block.display_color_depth_bpc - 1));
+    let mut byte_14 = 0u8;
+    let mut byte_15 = (block.additional_primaries.len() as u8) & 0x03;
+    let mut high_bytes = [0u8; 6];
+    if let Some(point) = block.additional_primaries.first() {
+        byte_14 |= ((point.x_raw as u8 & 0x03) << 6) | ((point.y_raw as u8 & 0x03) << 4);
+        high_bytes[0] = (point.x_raw >> 2) as u8;
+        high_bytes[1] = (point.y_raw >> 2) as u8;
+    }
+    if let Some(point) = block.additional_primaries.get(1) {
+        byte_14 |= ((point.x_raw as u8 & 0x03) << 2) | (point.y_raw as u8 & 0x03);
+        high_bytes[2] = (point.x_raw >> 2) as u8;
+        high_bytes[3] = (point.y_raw >> 2) as u8;
+    }
+    if let Some(point) = block.additional_primaries.get(2) {
+        byte_15 |= ((point.x_raw as u8 & 0x03) << 6) | ((point.y_raw as u8 & 0x03) << 4);
+        high_bytes[4] = (point.x_raw >> 2) as u8;
+        high_bytes[5] = (point.y_raw >> 2) as u8;
+    }
+    payload.push(byte_14);
+    payload.push(byte_15);
+    payload.extend_from_slice(&high_bytes);
+    payload.push((u8::from(block.response_time_white_to_black) << 7) | block.response_time_ms);
+    payload.push((block.horizontal_overscan_percent << 4) | block.vertical_overscan_percent);
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
 impl CtaDataBlockView {
     /// Encode a typed CTA view without discarding fields represented by the view.
     pub fn to_data_block(&self) -> Result<CtaDataBlock, ExtensionWriteError> {
@@ -2989,6 +4023,9 @@ impl CtaDataBlockView {
                     })
                 }
             },
+            Self::Extended(CtaExtendedDataBlockView::VesaDisplayDevice(device)) => {
+                encode_vesa_display_device(device)
+            }
             Self::Extended(CtaExtendedDataBlockView::AdaptiveSync(adaptive_sync)) => {
                 if adaptive_sync.raw.len() < 4 || adaptive_sync.raw.first().copied() != Some(0x1A) {
                     return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
@@ -3126,6 +4163,12 @@ impl CtaDataBlockView {
                 Ok(CtaDataBlock { tag: 7, payload })
             }
             Self::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) => encode_hdmi_audio(audio),
+            Self::Extended(CtaExtendedDataBlockView::RoomConfiguration(room)) => {
+                encode_room_configuration(room)
+            }
+            Self::Extended(CtaExtendedDataBlockView::SpeakerLocation(block)) => {
+                encode_speaker_location(block)
+            }
             Self::VendorSpecific(CtaVendorSpecificBlock::Hdmi14b {
                 physical_address,
                 max_tmds_clock_mhz,
@@ -3646,6 +4689,11 @@ impl CtaDataBlock {
                     CtaExtendedDataBlockView::VendorSpecificVideo(block),
                 ))
             }
+            0x02 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::VesaDisplayDevice(decode_vesa_display_device(
+                    &self.payload,
+                )?),
+            )),
             0x05 => {
                 if self.payload.len() < 3 {
                     return Err(ExtensionError::TruncatedExtendedDataBlock {
@@ -3814,6 +4862,14 @@ impl CtaDataBlock {
             }
             0x12 => Ok(CtaDataBlockView::Extended(
                 CtaExtendedDataBlockView::HdmiAudio(decode_hdmi_audio(&self.payload)?),
+            )),
+            0x13 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::RoomConfiguration(decode_room_configuration(
+                    &self.payload,
+                )?),
+            )),
+            0x14 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::SpeakerLocation(decode_speaker_location(&self.payload)?),
             )),
             0x1A => {
                 if self.payload.len() < 4 {

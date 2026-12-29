@@ -37,8 +37,9 @@ CRU-style display override tools.
    video blocks with Dolby Vision/HDR10+ decoding, vendor-specific audio blocks
    with Dolby Audio decoding, the HDMI Forum EEODB override and Sink
    Capability block, Video Format Preference, HDMI Audio, and Source-Based Tone
-   Mapping blocks, Native Video Resolution and InfoFrame blocks, and DisplayID
-   Type VII/VIII/X VTDBs),
+   Mapping blocks, Room Configuration, Speaker Location, Native Video
+   Resolution, VESA Display Device and InfoFrame blocks, and DisplayID Type
+   VII/VIII/X VTDBs),
    while raw CTA blocks remain available for unknown or reserved data.
    CTA capability flags/header and DTD collections can be edited with checked
    mutation APIs.

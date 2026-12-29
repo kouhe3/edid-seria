@@ -12,10 +12,15 @@ pub use cta::{
     CtaHdmiAudio3dSpeakerAllocation, CtaHdmiForumEeodb, CtaHdmiForumSbtm,
     CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry, CtaHeader,
     CtaInfoFrameDataBlock, CtaInfoFrameEntry, CtaNativeVideoResolution,
-    CtaNativeVideoResolutionImageSize, CtaSbtmBrightness, CtaSbtmChromaticities,
-    CtaSbtmChromaticityPoint, CtaSbtmDrdm, CtaSbtmGamut, CtaSbtmGrdmSupport, CtaSbtmHgigDrdm,
-    CtaSbtmTonePoint, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock, CtaVendorSpecificBlock,
-    CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoFormatPreference,
+    CtaNativeVideoResolutionImageSize, CtaRoomConfiguration, CtaSbtmBrightness,
+    CtaSbtmChromaticities, CtaSbtmChromaticityPoint, CtaSbtmDrdm, CtaSbtmGamut, CtaSbtmGrdmSupport,
+    CtaSbtmHgigDrdm, CtaSbtmTonePoint, CtaSpeakerAllocation, CtaSpeakerCoordinates,
+    CtaSpeakerLocation, CtaSpeakerLocationDataBlock, CtaVendorSpecificAudioBlock,
+    CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVesaAnalogInterface,
+    CtaVesaChromaticity, CtaVesaContentProtection, CtaVesaDefaultOrientation, CtaVesaDisplayDevice,
+    CtaVesaDisplayInterface, CtaVesaDithering, CtaVesaFrameRateConversion,
+    CtaVesaRotationCapability, CtaVesaScanDirection, CtaVesaSubpixelLayout,
+    CtaVesaZeroPixelLocation, CtaVideoCapability, CtaVideoFormatPreference,
     CtaVideoFormatPreferenceReference, CtaVideoMode, CtaVtdbType8, CtaY420Support,
 };
 
@@ -2464,6 +2469,16 @@ pub enum ExtensionWriteError {
         /// Description of the invalid layout.
         reason: &'static str,
     },
+    /// A CTA Room Configuration Data Block layout is invalid.
+    InvalidCtaRoomConfigurationLayout {
+        /// Description of the invalid layout.
+        reason: &'static str,
+    },
+    /// A CTA Speaker Location Data Block layout is invalid.
+    InvalidCtaSpeakerLocationLayout {
+        /// Description of the invalid layout.
+        reason: &'static str,
+    },
     /// A CTA DisplayID VTDB payload does not match its descriptor layout.
     InvalidCtaVtdbLength {
         /// CTA extended tag (`0x22` or `0x2A`).
@@ -2533,6 +2548,15 @@ pub enum ExtensionWriteError {
         value: u8,
         /// Maximum value.
         maximum: u8,
+    },
+    /// A 16-bit CTA field value is outside its encoded range.
+    InvalidCtaU16Field {
+        /// Field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u16,
+        /// Maximum value.
+        maximum: u16,
     },
     /// A known CTA vendor-specific block has a different OUI than its typed variant.
     InvalidCtaVendorOui {
@@ -2861,6 +2885,14 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "CTA HDMI Forum Source-Based Tone Mapping block is not encodable: {reason}"
             ),
+            Self::InvalidCtaRoomConfigurationLayout { reason } => write!(
+                f,
+                "CTA Room Configuration block is not encodable: {reason}"
+            ),
+            Self::InvalidCtaSpeakerLocationLayout { reason } => write!(
+                f,
+                "CTA Speaker Location block is not encodable: {reason}"
+            ),
             Self::InvalidCtaVtdbLength {
                 extended_tag,
                 length,
@@ -2890,6 +2922,14 @@ impl std::fmt::Display for ExtensionWriteError {
                 "CTA HDR raw tail cannot be preserved after shortening the luminance prefix",
             ),
             Self::InvalidCtaField {
+                field,
+                value,
+                maximum,
+            } => write!(
+                f,
+                "CTA field {field} value {value} exceeds maximum {maximum}"
+            ),
+            Self::InvalidCtaU16Field {
                 field,
                 value,
                 maximum,
@@ -7070,6 +7110,43 @@ impl EdidBlock {
         Ok(audio_blocks)
     }
 
+    /// Read all CTA-861 Room Configuration Data Blocks (extended tag `0x13`).
+    pub fn cta_room_configurations(&self) -> Result<Vec<CtaRoomConfiguration>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut rooms = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x13) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::RoomConfiguration(room)) =
+                block.view()?
+            {
+                rooms.push(room);
+            }
+        }
+        Ok(rooms)
+    }
+
+    /// Read all CTA-861 Speaker Location Data Blocks (extended tag `0x14`).
+    pub fn cta_speaker_location_blocks(
+        &self,
+    ) -> Result<Vec<CtaSpeakerLocationDataBlock>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut locations = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x14) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::SpeakerLocation(
+                speaker_locations,
+            )) = block.view()?
+            {
+                locations.push(speaker_locations);
+            }
+        }
+        Ok(locations)
+    }
+
     /// Read all CTA Native Video Resolution Data Blocks (extended tag `0x08`).
     pub fn cta_native_video_resolutions(
         &self,
@@ -7106,6 +7183,25 @@ impl EdidBlock {
             }
         }
         Ok(sbtm_blocks)
+    }
+
+    /// Read all VESA Display Device Data Blocks (extended tag `0x02`).
+    pub fn cta_vesa_display_device_blocks(
+        &self,
+    ) -> Result<Vec<CtaVesaDisplayDevice>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut devices = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x02) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VesaDisplayDevice(device)) =
+                block.view()?
+            {
+                devices.push(device);
+            }
+        }
+        Ok(devices)
     }
 
     /// Read all CTA-861 Vendor-Specific Video Data Blocks (extended tag `0x01`).
@@ -7422,27 +7518,31 @@ mod tests {
         CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
         CtaHdmiAudio3dLayout, CtaHdmiAudio3dSpeakerAllocation, CtaHdmiForumEeodb, CtaHdmiForumSbtm,
         CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaInfoFrameDataBlock, CtaInfoFrameEntry,
-        CtaNativeVideoResolution, CtaNativeVideoResolutionImageSize, CtaSbtmBrightness,
-        CtaSbtmChromaticities, CtaSbtmChromaticityPoint, CtaSbtmDrdm, CtaSbtmGamut,
-        CtaSbtmGrdmSupport, CtaSbtmHgigDrdm, CtaSbtmTonePoint, CtaSpeakerAllocation,
+        CtaNativeVideoResolution, CtaNativeVideoResolutionImageSize, CtaRoomConfiguration,
+        CtaSbtmBrightness, CtaSbtmChromaticities, CtaSbtmChromaticityPoint, CtaSbtmDrdm,
+        CtaSbtmGamut, CtaSbtmGrdmSupport, CtaSbtmHgigDrdm, CtaSbtmTonePoint, CtaSpeakerAllocation,
+        CtaSpeakerCoordinates, CtaSpeakerLocation, CtaSpeakerLocationDataBlock,
         CtaVendorSpecificAudioBlock, CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock,
-        CtaVideoCapability, CtaVideoFormatPreference, CtaVideoFormatPreferenceReference,
-        CtaVideoMode, CtaVtdbType8, CtaY420Support, DisplayIdAnalogInterfaceType,
-        DisplayIdAspectRatio, DisplayIdBrightnessLuminanceRange, DisplayIdColorCharacteristics,
-        DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdColorSpace,
-        DisplayIdContentProtection, DisplayIdCtaVicTimings, DisplayIdDataBlock,
-        DisplayIdDataBlockView, DisplayIdDefaultOrientation, DisplayIdDetailedTiming,
-        DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData, DisplayIdDisplayInterface,
-        DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming,
-        DisplayIdHeader, DisplayIdInterfaceFeatures, DisplayIdInterfaceType,
-        DisplayIdOperatingMode, DisplayIdProductIdentification, DisplayIdRotationCapability,
-        DisplayIdScanDirection, DisplayIdSpreadSpectrum, DisplayIdStereo3d,
-        DisplayIdStereoInterface, DisplayIdStereoMethod, DisplayIdStereoMirroring,
-        DisplayIdStereoTimingCodeGroup, DisplayIdStereoTimingScope, DisplayIdStringBlock,
-        DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics,
-        DisplayIdTransferCurve, DisplayIdTypeXTiming, DisplayIdVendorSpecific,
-        DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind,
-        ExtensionWriteError,
+        CtaVesaAnalogInterface, CtaVesaChromaticity, CtaVesaContentProtection,
+        CtaVesaDefaultOrientation, CtaVesaDisplayDevice, CtaVesaDisplayInterface, CtaVesaDithering,
+        CtaVesaFrameRateConversion, CtaVesaRotationCapability, CtaVesaScanDirection,
+        CtaVesaSubpixelLayout, CtaVesaZeroPixelLocation, CtaVideoCapability,
+        CtaVideoFormatPreference, CtaVideoFormatPreferenceReference, CtaVideoMode, CtaVtdbType8,
+        CtaY420Support, DisplayIdAnalogInterfaceType, DisplayIdAspectRatio,
+        DisplayIdBrightnessLuminanceRange, DisplayIdColorCharacteristics, DisplayIdColorPoint,
+        DisplayIdColorPrimaries, DisplayIdColorSpace, DisplayIdContentProtection,
+        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
+        DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
+        DisplayIdDisplayDeviceData, DisplayIdDisplayInterface, DisplayIdDisplayParameters,
+        DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
+        DisplayIdInterfaceFeatures, DisplayIdInterfaceType, DisplayIdOperatingMode,
+        DisplayIdProductIdentification, DisplayIdRotationCapability, DisplayIdScanDirection,
+        DisplayIdSpreadSpectrum, DisplayIdStereo3d, DisplayIdStereoInterface,
+        DisplayIdStereoMethod, DisplayIdStereoMirroring, DisplayIdStereoTimingCodeGroup,
+        DisplayIdStereoTimingScope, DisplayIdStringBlock, DisplayIdSubpixelLayout,
+        DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics, DisplayIdTransferCurve,
+        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
+        DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -14251,5 +14351,573 @@ mod tests {
 
         let extension = EdidBlock::from_cta_data_blocks(3, &[non_drdm, explicit, hgig]).unwrap();
         assert_eq!(extension.cta_hdmi_forum_sbtm_blocks().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn cta_room_configuration_decodes_and_roundtrips() {
+        let minimal = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x13, 0x00, 0x03, 0x00, 0x00],
+        };
+        let view = minimal.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::RoomConfiguration(room)) = &view
+        else {
+            panic!("expected RoomConfiguration view");
+        };
+        assert_eq!(room.flags, 0);
+        assert!(room.speaker_presence_mask.front_left_right());
+        assert!(room.speaker_presence_mask.lfe());
+        assert_eq!(room.max_x_dm, None);
+        assert_eq!(room.max_y_dm, None);
+        assert_eq!(room.max_z_dm, None);
+        assert_eq!(room.display_x, None);
+        assert_eq!(room.display_y, None);
+        assert_eq!(room.display_z, None);
+        assert!(!room.has_display_flag());
+        assert!(!room.has_speaker_location_block());
+        assert_eq!(room.speaker_count(), None);
+        assert_eq!(room.display_position(), None);
+        assert_eq!(view.to_data_block().unwrap(), minimal);
+
+        let full = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x13, 0xE5, 0x0B, 0x01, 0x00, 30, 20, 10, 0xE0, 64, 0],
+        };
+        let view = full.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::RoomConfiguration(room)) = &view
+        else {
+            panic!("expected RoomConfiguration view");
+        };
+        assert_eq!(room.flags, 0xE5);
+        assert_eq!(room.speaker_presence_mask.raw_mask, [0x0B, 0x01, 0x00]);
+        assert!(room.has_display_flag());
+        assert!(room.has_speaker_location_block());
+        assert_eq!(room.speaker_count(), Some(6));
+        assert_eq!(room.max_x_dm, Some(30));
+        assert_eq!(room.max_y_dm, Some(20));
+        assert_eq!(room.max_z_dm, Some(10));
+        assert_eq!(room.display_x, Some(-32));
+        assert_eq!(room.display_y, Some(64));
+        assert_eq!(room.display_z, Some(0));
+        assert_eq!(room.display_position(), Some([-0.5, 1.0, 0.0]));
+        assert_eq!(view.to_data_block().unwrap(), full);
+
+        let max_only = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x13, 0x00, 0x00, 0x00, 0x00, 10, 20, 30],
+        };
+        let view = max_only.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::RoomConfiguration(room)) = &view
+        else {
+            panic!("expected RoomConfiguration view");
+        };
+        assert_eq!(room.max_x_dm, Some(10));
+        assert_eq!(room.display_x, None);
+        assert_eq!(view.to_data_block().unwrap(), max_only);
+
+        assert_eq!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x13, 0x00, 0x00, 0x00],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x13,
+                length: 4,
+                minimum: 5,
+            })
+        );
+
+        let room = CtaRoomConfiguration {
+            flags: 0xC4,
+            speaker_presence_mask: CtaSpeakerAllocation {
+                raw_mask: [0x07, 0x00, 0x00],
+            },
+            max_x_dm: Some(45),
+            max_y_dm: Some(35),
+            max_z_dm: Some(25),
+            display_x: Some(-16),
+            display_y: Some(32),
+            display_z: Some(48),
+            raw: vec![0x13, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0],
+        };
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::RoomConfiguration(room))
+            .to_data_block()
+            .unwrap();
+        assert_eq!(
+            encoded.payload,
+            vec![0x13, 0xC4, 0x07, 0x00, 0x00, 45, 35, 25, 0xF0, 32, 48]
+        );
+
+        let partial_max = CtaDataBlockView::Extended(CtaExtendedDataBlockView::RoomConfiguration(
+            CtaRoomConfiguration {
+                flags: 0,
+                speaker_presence_mask: CtaSpeakerAllocation { raw_mask: [0; 3] },
+                max_x_dm: Some(1),
+                max_y_dm: None,
+                max_z_dm: None,
+                display_x: None,
+                display_y: None,
+                display_z: None,
+                raw: vec![0x13, 0, 0, 0, 0, 0, 0, 0],
+            },
+        ));
+        assert!(matches!(
+            partial_max.to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout { .. })
+        ));
+        let display_without_max = CtaDataBlockView::Extended(
+            CtaExtendedDataBlockView::RoomConfiguration(CtaRoomConfiguration {
+                flags: 0x80,
+                speaker_presence_mask: CtaSpeakerAllocation { raw_mask: [0; 3] },
+                max_x_dm: None,
+                max_y_dm: None,
+                max_z_dm: None,
+                display_x: Some(1),
+                display_y: Some(2),
+                display_z: Some(3),
+                raw: vec![0x13, 0, 0, 0, 0],
+            }),
+        );
+        assert!(matches!(
+            display_without_max.to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout { .. })
+        ));
+        let raw_with_unrepresented_max = CtaDataBlockView::Extended(
+            CtaExtendedDataBlockView::RoomConfiguration(CtaRoomConfiguration {
+                flags: 0,
+                speaker_presence_mask: CtaSpeakerAllocation { raw_mask: [0; 3] },
+                max_x_dm: None,
+                max_y_dm: None,
+                max_z_dm: None,
+                display_x: None,
+                display_y: None,
+                display_z: None,
+                raw: vec![0x13, 0, 0, 0, 0, 0, 0, 0],
+            }),
+        );
+        assert!(matches!(
+            raw_with_unrepresented_max.to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaRoomConfigurationLayout { .. })
+        ));
+
+        let extension = EdidBlock::from_cta_data_blocks(3, &[minimal, full]).unwrap();
+        assert_eq!(extension.cta_room_configurations().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cta_speaker_location_decodes_and_roundtrips() {
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x14, 0x21, 0x00, 0x62, 0x03, 40, 64, 0],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::SpeakerLocation(locations)) =
+            &view
+        else {
+            panic!("expected SpeakerLocation view");
+        };
+        assert_eq!(
+            locations.entries,
+            vec![
+                CtaSpeakerLocation {
+                    flags: 0x21,
+                    location: 0x00,
+                    coordinates: None,
+                },
+                CtaSpeakerLocation {
+                    flags: 0x62,
+                    location: 0x03,
+                    coordinates: Some(CtaSpeakerCoordinates { x: 40, y: 64, z: 0 }),
+                },
+            ]
+        );
+        assert_eq!(locations.entries[0].channel_index(), 1);
+        assert!(locations.entries[0].is_active());
+        assert!(!locations.entries[0].coordinates_present());
+        assert_eq!(locations.entries[0].location_code(), 0);
+        assert_eq!(locations.entries[1].channel_index(), 2);
+        assert_eq!(locations.entries[1].location_code(), 3);
+        assert_eq!(
+            locations.entries[1].coordinates.unwrap().position(),
+            [0.625, 1.0, 0.0]
+        );
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // Coordinate flag without a full coordinate triple keeps a 2-byte entry.
+        let short_coord = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x14, 0x40, 0x05],
+        };
+        let view = short_coord.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::SpeakerLocation(locations)) =
+            &view
+        else {
+            panic!("expected SpeakerLocation view");
+        };
+        assert_eq!(
+            locations.entries,
+            vec![CtaSpeakerLocation {
+                flags: 0x40,
+                location: 0x05,
+                coordinates: None,
+            }]
+        );
+        assert_eq!(view.to_data_block().unwrap(), short_coord);
+
+        assert_eq!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x14, 0x00],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x14,
+                length: 2,
+                minimum: 3,
+            })
+        );
+        assert_eq!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x14, 0x00, 0x00, 0x55],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x14,
+                length: 4,
+                minimum: 5,
+            })
+        );
+
+        let empty = CtaDataBlockView::Extended(CtaExtendedDataBlockView::SpeakerLocation(
+            CtaSpeakerLocationDataBlock { entries: vec![] },
+        ));
+        assert_eq!(
+            empty.to_data_block(),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 1,
+                minimum: 3,
+            })
+        );
+        let missing_flag = CtaDataBlockView::Extended(CtaExtendedDataBlockView::SpeakerLocation(
+            CtaSpeakerLocationDataBlock {
+                entries: vec![CtaSpeakerLocation {
+                    flags: 0x20,
+                    location: 0x00,
+                    coordinates: Some(CtaSpeakerCoordinates { x: 1, y: 2, z: 3 }),
+                }],
+            },
+        ));
+        assert_eq!(
+            missing_flag.to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaSpeakerLocationLayout {
+                reason: "coordinates require the coordinate-present flag",
+            })
+        );
+        let too_long = CtaDataBlockView::Extended(CtaExtendedDataBlockView::SpeakerLocation(
+            CtaSpeakerLocationDataBlock {
+                entries: vec![
+                    CtaSpeakerLocation {
+                        flags: 0x60,
+                        location: 0x00,
+                        coordinates: Some(CtaSpeakerCoordinates { x: 1, y: 2, z: 3 }),
+                    };
+                    7
+                ],
+            },
+        ));
+        assert_eq!(
+            too_long.to_data_block(),
+            Err(ExtensionWriteError::CtaPayloadTooLong {
+                length: 36,
+                maximum: 31,
+            })
+        );
+
+        let extension = EdidBlock::from_cta_data_blocks(3, &[block]).unwrap();
+        assert_eq!(extension.cta_speaker_location_blocks().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cta_vesa_display_device_decodes_and_roundtrips() {
+        let mut payload = vec![0x02];
+        payload.extend_from_slice(&[
+            0x94, 0x14, 0x01, 0x66, 0x58, 0x00, 0x0A, 0xA0, 0x05, 0x3C, 0x5A, 0x07, 0x1B, 0x1B,
+            0xE8, 0xC0, 0x83, 0xC5, 0x3C, 0x97, 0x69, 0x02, 0x96, 0x64, 0x4B, 0x32, 0x00, 0x00,
+            0x8C, 0x53,
+        ]);
+        assert_eq!(payload.len(), 31);
+        let block = CtaDataBlock { tag: 7, payload };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VesaDisplayDevice(device)) = &view
+        else {
+            panic!("expected VesaDisplayDevice view");
+        };
+        assert_eq!(
+            device.interface,
+            CtaVesaDisplayInterface::DisplayPort { channels: 4 }
+        );
+        assert_eq!(device.interface_version_major, 1);
+        assert_eq!(device.interface_version_minor, 4);
+        assert_eq!(device.content_protection, CtaVesaContentProtection::Hdcp);
+        assert_eq!(device.min_clock_mhz, 25);
+        assert_eq!(device.max_clock_mhz, 600);
+        assert_eq!(device.native_width, 2560);
+        assert_eq!(device.native_height, 1440);
+        assert_eq!(device.aspect_ratio_raw, 60);
+        assert!((device.aspect_ratio() - 1.6).abs() < 1e-5);
+        assert_eq!(
+            device.default_orientation,
+            CtaVesaDefaultOrientation::Portrait
+        );
+        assert_eq!(
+            device.rotation_capability,
+            CtaVesaRotationCapability::Clockwise90
+        );
+        assert_eq!(
+            device.zero_pixel_location,
+            CtaVesaZeroPixelLocation::LowerLeft
+        );
+        assert_eq!(device.scan_direction, CtaVesaScanDirection::MinorAxisFast);
+        assert_eq!(device.subpixel_layout, CtaVesaSubpixelLayout::DeltaRgbTriad);
+        assert_eq!(device.horizontal_pitch_hundredths_mm, 27);
+        assert_eq!(device.vertical_pitch_hundredths_mm, 27);
+        assert_eq!(device.dithering, CtaVesaDithering::SpatialAndTemporal);
+        assert!(device.direct_drive);
+        assert!(!device.overdrive_not_recommended);
+        assert!(device.deinterlacing);
+        assert!(device.audio_support);
+        assert!(device.separate_audio_inputs);
+        assert!(!device.audio_input_override);
+        assert_eq!(device.audio_delay_raw, 0x83);
+        assert_eq!(device.audio_delay_ms(), Some(6));
+        assert_eq!(
+            device.frame_rate_conversion,
+            CtaVesaFrameRateConversion::Advanced
+        );
+        assert_eq!(device.frame_rate_deviation_fps, 5);
+        assert_eq!(device.nominal_frame_rate_fps, 60);
+        assert_eq!(device.interface_color_depth_bpc, 10);
+        assert_eq!(device.display_color_depth_bpc, 8);
+        assert_eq!(
+            device.additional_primaries,
+            vec![
+                CtaVesaChromaticity {
+                    x_raw: 601,
+                    y_raw: 402,
+                },
+                CtaVesaChromaticity {
+                    x_raw: 302,
+                    y_raw: 201,
+                },
+            ]
+        );
+        assert!((device.additional_primaries[0].x() - 601.0 / 1024.0).abs() < 1e-6);
+        assert!((device.additional_primaries[1].y() - 201.0 / 1024.0).abs() < 1e-6);
+        assert_eq!(device.response_time_ms, 12);
+        assert!(device.response_time_white_to_black);
+        assert_eq!(device.horizontal_overscan_percent, 5);
+        assert_eq!(device.vertical_overscan_percent, 3);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let mut analog_payload = block.payload.clone();
+        analog_payload[1] = 0x02; // Analog NAVI-D.
+        let analog = CtaDataBlock {
+            tag: 7,
+            payload: analog_payload,
+        };
+        let analog_view = analog.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VesaDisplayDevice(device)) =
+            &analog_view
+        else {
+            panic!("expected VesaDisplayDevice view");
+        };
+        assert_eq!(
+            device.interface,
+            CtaVesaDisplayInterface::Analog(CtaVesaAnalogInterface::NaviD)
+        );
+        assert_eq!(analog_view.to_data_block().unwrap(), analog);
+
+        let mut reserved_payload = block.payload.clone();
+        reserved_payload[1] = 0xD5;
+        let reserved = CtaDataBlock {
+            tag: 7,
+            payload: reserved_payload,
+        };
+        let reserved_view = reserved.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VesaDisplayDevice(device)) =
+            &reserved_view
+        else {
+            panic!("expected VesaDisplayDevice view");
+        };
+        assert_eq!(
+            device.interface,
+            CtaVesaDisplayInterface::Reserved {
+                code: 13,
+                detail: 5,
+            }
+        );
+        assert_eq!(reserved_view.to_data_block().unwrap(), reserved);
+
+        let audio_delay_none = CtaVesaDisplayDevice {
+            audio_delay_raw: 0,
+            ..device.clone()
+        };
+        assert_eq!(audio_delay_none.audio_delay_ms(), None);
+        let audio_delay_negative = CtaVesaDisplayDevice {
+            audio_delay_raw: 0x03,
+            ..device.clone()
+        };
+        assert_eq!(audio_delay_negative.audio_delay_ms(), Some(-6));
+
+        assert_eq!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x02; 30],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x02,
+                length: 30,
+                minimum: 31,
+            })
+        );
+
+        let base = CtaVesaDisplayDevice {
+            interface: CtaVesaDisplayInterface::HdmiA,
+            interface_version_major: 1,
+            interface_version_minor: 4,
+            content_protection: CtaVesaContentProtection::None,
+            min_clock_mhz: 25,
+            max_clock_mhz: 600,
+            native_width: 1920,
+            native_height: 1080,
+            aspect_ratio_raw: 77,
+            default_orientation: CtaVesaDefaultOrientation::Landscape,
+            rotation_capability: CtaVesaRotationCapability::None,
+            zero_pixel_location: CtaVesaZeroPixelLocation::UpperLeft,
+            scan_direction: CtaVesaScanDirection::NotDefined,
+            subpixel_layout: CtaVesaSubpixelLayout::RgbVerticalStripes,
+            horizontal_pitch_hundredths_mm: 25,
+            vertical_pitch_hundredths_mm: 25,
+            dithering: CtaVesaDithering::None,
+            direct_drive: false,
+            overdrive_not_recommended: false,
+            deinterlacing: false,
+            audio_support: true,
+            separate_audio_inputs: false,
+            audio_input_override: false,
+            audio_delay_raw: 0,
+            frame_rate_conversion: CtaVesaFrameRateConversion::None,
+            frame_rate_deviation_fps: 0,
+            nominal_frame_rate_fps: 60,
+            interface_color_depth_bpc: 8,
+            display_color_depth_bpc: 8,
+            additional_primaries: vec![],
+            response_time_ms: 5,
+            response_time_white_to_black: false,
+            horizontal_overscan_percent: 0,
+            vertical_overscan_percent: 0,
+        };
+        let encode = |device: &CtaVesaDisplayDevice| {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VesaDisplayDevice(device.clone()))
+                .to_data_block()
+        };
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                interface_version_major: 16,
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "interface_version_major",
+                value: 16,
+                maximum: 15,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                min_clock_mhz: 64,
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "min_clock_mhz",
+                value: 64,
+                maximum: 63,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                max_clock_mhz: 1024,
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaU16Field {
+                field: "max_clock_mhz",
+                value: 1024,
+                maximum: 1023,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                additional_primaries: vec![CtaVesaChromaticity { x_raw: 1, y_raw: 1 }; 4],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "additional_primaries",
+                value: 4,
+                maximum: 3,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                additional_primaries: vec![CtaVesaChromaticity {
+                    x_raw: 1024,
+                    y_raw: 1,
+                }],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaU16Field {
+                field: "chromaticity_x",
+                value: 1024,
+                maximum: 1023,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                interface_color_depth_bpc: 0,
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "interface_color_depth_bpc",
+                value: 0,
+                maximum: 16,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                response_time_ms: 128,
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "response_time_ms",
+                value: 128,
+                maximum: 127,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                horizontal_overscan_percent: 16,
+                ..base
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "horizontal_overscan_percent",
+                value: 16,
+                maximum: 15,
+            })
+        );
+
+        let extension = EdidBlock::from_cta_data_blocks(3, &[block]).unwrap();
+        assert_eq!(extension.cta_vesa_display_device_blocks().unwrap().len(), 1);
     }
 }
