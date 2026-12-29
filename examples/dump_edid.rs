@@ -2,15 +2,21 @@
 //!
 //! Run with:
 //! ```bash
+//! cargo run --example dump_edid -- <FILE | HEX | ->
 //! cargo run --example dump_edid
 //! ```
+//! With no arguments a small built-in base + CTA-861 sample is dumped.
+
+use std::fs;
+use std::io::{self, Read};
+use std::path::Path;
 
 use edid_seria::{
     CtaDataBlockView, CtaExtendedDataBlockView, CtaVendorSpecificBlock, Edid, EdidBlock,
     EstablishedTiming3, EstablishedTimings3, MonitorDescriptor,
 };
 
-fn main() {
+fn sample_edid() -> Edid {
     // A sample 2-block EDID (Base block + CTA-861 extension)
     let mut base = EdidBlock::new_default();
     base.raw[126] = 1; // 1 extension
@@ -24,7 +30,6 @@ fn main() {
     let mut cta = EdidBlock::new_default();
     cta.raw[0] = 0x02; // CTA-861 extension tag
     cta.raw[1] = 0x03; // Revision 3
-    cta.raw[2] = 0x07; // DTD offset at byte 7
     cta.raw[3] = 0xF1; // Underscan, Basic Audio, YCbCr 444/422, Native DTD count = 1
 
     // Data Block Collection (byte 4..7):
@@ -53,8 +58,53 @@ fn main() {
 
     let mut edid_bytes = base.as_bytes().to_vec();
     edid_bytes.extend_from_slice(cta.as_bytes());
+    Edid::from_bytes(&edid_bytes).expect("built-in sample is valid")
+}
 
-    let edid = Edid::from_bytes(&edid_bytes).expect("valid EDID");
+fn load_edid_args(args: &[String]) -> Result<Edid, String> {
+    match args {
+        [] => Ok(sample_edid()),
+        [arg] if arg == "-" => {
+            let mut input = String::new();
+            io::stdin()
+                .read_to_string(&mut input)
+                .map_err(|err| format!("failed to read stdin: {err}"))?;
+            Edid::from_hex(&input).map_err(|err| format!("invalid hex EDID: {err}"))
+        }
+        [arg] => {
+            let path = Path::new(arg);
+            if path.is_file() {
+                let data = fs::read(path)
+                    .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+                if let Ok(edid) = Edid::from_bytes(&data) {
+                    return Ok(edid);
+                }
+                if let Ok(text) = std::str::from_utf8(&data)
+                    && let Ok(edid) = Edid::from_hex(text)
+                {
+                    return Ok(edid);
+                }
+                Err(format!(
+                    "{}: not a valid binary or hex EDID",
+                    path.display()
+                ))
+            } else {
+                Edid::from_hex(arg).map_err(|err| format!("invalid hex EDID: {err}"))
+            }
+        }
+        _ => Err("usage: dump_edid [FILE | HEX | -]".to_owned()),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let edid = match load_edid_args(&args) {
+        Ok(edid) => edid,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+    };
 
     println!("================ EDID Summary ================");
     println!("Total Blocks: {}", 1 + edid.extensions.len());
@@ -172,6 +222,9 @@ fn main() {
             println!("  Basic Audio: {}", cta_hdr.basic_audio);
             println!("  YCbCr 4:4:4: {}", cta_hdr.ycbcr_444);
             println!("  YCbCr 4:2:2: {}", cta_hdr.ycbcr_422);
+            if let Some(count) = ext.cta_hdmi_forum_extension_count() {
+                println!("  HDMI Forum EEODB Extension Count: {count}");
+            }
         }
         if let Ok(blocks) = ext.cta_data_blocks() {
             println!("  CTA Data Blocks:");
@@ -217,9 +270,12 @@ fn main() {
                     }
                     Ok(CtaDataBlockView::Extended(CtaExtendedDataBlockView::Colorimetry(c))) => {
                         println!(
-                            "    [{}] Colorimetry: BT2020_RGB={}",
+                            "    [{}] Colorimetry: BT2020_RGB={} sRGB={} ICtCp={} ST2113RGB={}",
                             b_idx + 1,
-                            c.bt2020_rgb
+                            c.bt2020_rgb,
+                            c.supports_srgb(),
+                            c.supports_ictcp(),
+                            c.supports_st2113_rgb()
                         );
                     }
                     Ok(CtaDataBlockView::Extended(ext_view)) => {
@@ -244,6 +300,25 @@ fn main() {
                     println!("  CTA Detailed Timings:");
                 }
                 println!("    [{}] {}", t_idx + 1, t.label());
+            }
+        }
+        if let Ok(did_blocks) = ext.display_id_data_blocks() {
+            println!("  DisplayID Data Blocks:");
+            for (b_idx, block) in did_blocks.iter().enumerate() {
+                match block.view() {
+                    Ok(view) => println!(
+                        "    [{}] tag {:#04X} rev {}: {view:?}",
+                        b_idx + 1,
+                        block.tag,
+                        block.revision
+                    ),
+                    Err(e) => println!(
+                        "    [{}] tag {:#04X} rev {}: parsing error: {e}",
+                        b_idx + 1,
+                        block.tag,
+                        block.revision
+                    ),
+                }
             }
         }
     }
