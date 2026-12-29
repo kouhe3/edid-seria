@@ -162,6 +162,24 @@ const CORPUS: &[Case] = &[
         vrr_ranges: &[],
         eeodb: None,
     },
+    Case {
+        file: "linuxhw-hitachi-hec0000-1d0eb12f2abc.bin",
+        extension_blocks: 1,
+        display_id_tags: &[],
+        resolutions: &[(3840, 2160), (1360, 768)],
+        timings: 3,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
+    Case {
+        file: "linuxhw-vizio-viz1044-04b1736297f0.bin",
+        extension_blocks: 1,
+        display_id_tags: &[],
+        resolutions: &[(1920, 1080), (1366, 768), (1360, 768), (720, 480)],
+        timings: 4,
+        vrr_ranges: &[(40, 60)],
+        eeodb: None,
+    },
 ];
 
 fn load(file: &str) -> Vec<u8> {
@@ -655,6 +673,56 @@ fn denon_vsadb_fixture_is_typed() {
         .into_iter()
         .find(|block| block.tag == 7 && block.payload.first() == Some(&0x11))
         .unwrap();
+    assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
+}
+
+#[test]
+fn hitachi_info_frame_data_block_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-hitachi-hec0000-1d0eb12f2abc.bin")).unwrap();
+    let block = edid.extensions[0]
+        .cta_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.tag == 7 && block.payload.first() == Some(&0x20))
+        .unwrap();
+    let CtaDataBlockView::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(info)) =
+        block.view().unwrap()
+    else {
+        panic!("expected typed InfoFrameDataBlock view");
+    };
+    assert_eq!(info.header_length(), 0);
+    assert!(info.header.is_empty());
+    assert_eq!(info.vsif_count, 0);
+    assert_eq!(info.entries.len(), 1);
+    assert_eq!(info.entries[0].info_frame_type, 3);
+    assert_eq!(info.entries[0].oui, None);
+    assert_eq!(info.entries[0].raw, vec![0x03]);
+    assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
+}
+
+#[test]
+fn vizio_sink_capability_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-vizio-viz1044-04b1736297f0.bin")).unwrap();
+    let block = edid.extensions[0]
+        .cta_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.tag == 7 && block.payload.first() == Some(&0x79))
+        .unwrap();
+    let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(scdb)) =
+        block.view().unwrap()
+    else {
+        panic!("expected typed HdmiForumSinkCapability view");
+    };
+    assert_eq!(scdb.version, 1);
+    assert_eq!(scdb.max_tmds_character_rate_mhz, Some(600));
+    assert_eq!(scdb.scdc_flags, 0x80);
+    assert_eq!(scdb.max_frl_rate, Some(0));
+    assert_eq!(scdb.deep_color_420_flags, 0);
+    assert_eq!(scdb.vrr_flags, Some(0x02));
+    assert_eq!(scdb.vrr_min_hz, Some(40));
+    assert_eq!(scdb.vrr_max_hz, Some(60));
+    assert_eq!(scdb.dsc_flags, None);
     assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
 }
 

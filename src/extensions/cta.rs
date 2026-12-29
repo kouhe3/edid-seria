@@ -682,6 +682,67 @@ pub struct CtaHdmiForumEeodb {
     pub raw: Vec<u8>,
 }
 
+/// An entry in a CTA InfoFrame Data Block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaInfoFrameEntry {
+    /// InfoFrame type code (low five bits of the entry byte).
+    pub info_frame_type: u8,
+    /// Vendor OUI bytes for Vendor-Specific InfoFrames (type 1), in wire order.
+    pub oui: Option<[u8; 3]>,
+    /// Original entry bytes (`[type, oui...]` for VSIF, `[type]` otherwise).
+    pub raw: Vec<u8>,
+}
+
+/// CTA InfoFrame Data Block (extended tag `0x20`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaInfoFrameDataBlock {
+    /// Number of Vendor-Specific InfoFrames (byte 1).
+    pub vsif_count: u8,
+    /// Optional header bytes following the VSIF count.
+    pub header: Vec<u8>,
+    /// InfoFrame entries in source order.
+    pub entries: Vec<CtaInfoFrameEntry>,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
+impl CtaInfoFrameDataBlock {
+    /// Header length in bytes (high three bits of byte 0, 0..=7).
+    #[must_use]
+    pub fn header_length(&self) -> u8 {
+        self.header.len() as u8
+    }
+}
+
+/// HDMI Forum Sink Capability Data Block (extended tag `0x79`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaHdmiForumSinkCapability {
+    /// SCDB version (usually 1).
+    pub version: u8,
+    /// Maximum TMDS character rate in MHz, if specified (5 MHz units).
+    pub max_tmds_character_rate_mhz: Option<u16>,
+    /// SCDC and scrambling capability flags.
+    pub scdc_flags: u8,
+    /// Maximum Fixed Rate Link rate code (0..=6), if present.
+    pub max_frl_rate: Option<u8>,
+    /// Deep Color 4:2:0 and UHD VIC support flags (low nibble of byte 3).
+    pub deep_color_420_flags: u8,
+    /// VRR, ALLM, FVA, and gaming capability flags (byte 4), if present.
+    pub vrr_flags: Option<u8>,
+    /// Minimum supported VRR refresh rate in Hz (byte 5 bits 0..5), if present.
+    pub vrr_min_hz: Option<u8>,
+    /// Maximum supported VRR refresh rate in Hz (byte 5 bits 6..7 + byte 6), if present.
+    pub vrr_max_hz: Option<u16>,
+    /// DSC 1.2 capability flags (byte 7), if present.
+    pub dsc_flags: Option<u8>,
+    /// DSC max slices and max FRL rate (byte 8), if present.
+    pub dsc_max_slices: Option<u8>,
+    /// DSC total chunk kbytes (byte 9), if present.
+    pub dsc_total_chunk_kbytes: Option<u8>,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
 /// Typed read-only views for CTA data blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CtaDataBlockView {
@@ -754,8 +815,12 @@ pub enum CtaExtendedDataBlockView {
     },
     /// CTA Adaptive-Sync Data Block, extended tag 0x1A.
     AdaptiveSync(CtaAdaptiveSync),
+    /// CTA InfoFrame Data Block, extended tag 0x20.
+    InfoFrameDataBlock(CtaInfoFrameDataBlock),
     /// HDMI Forum EDID Extension Override Data Block, extended tag 0x78.
     HdmiForumEeodb(CtaHdmiForumEeodb),
+    /// HDMI Forum Sink Capability Data Block, extended tag 0x79.
+    HdmiForumSinkCapability(CtaHdmiForumSinkCapability),
     /// DisplayID Type VII Video Timing Data Block, extended tag 0x22.
     VtdbType7 {
         /// Decoded Type VII timing.
@@ -1010,7 +1075,9 @@ fn write_vendor_rate(
 
 const CTA_EXT_VENDOR_SPECIFIC_VIDEO: u8 = 0x01;
 const CTA_EXT_VENDOR_SPECIFIC_AUDIO: u8 = 0x11;
+const CTA_EXT_INFO_FRAME_DATA_BLOCK: u8 = 0x20;
 const CTA_EXT_HDMI_FORUM_EEODB: u8 = 0x78;
+const CTA_EXT_HDMI_FORUM_SCDB: u8 = 0x79;
 const DOLBY_OUI: [u8; 3] = [0x46, 0xD0, 0x00];
 const HDR10_PLUS_OUI: [u8; 3] = [0x8B, 0x84, 0x90];
 
@@ -1102,6 +1169,101 @@ fn decode_dolby_audio(payload: &[u8]) -> Result<CtaDolbyAudio, ExtensionError> {
         surround_speaker_zone_present: flags & 0x20 != 0,
         center_speaker_zone_present: flags & 0x10 != 0,
         mat_pcm_48khz_only: payload[5] & 0x01 != 0,
+        raw: payload.to_vec(),
+    })
+}
+
+fn decode_info_frame_data_block(payload: &[u8]) -> Result<CtaInfoFrameDataBlock, ExtensionError> {
+    if payload.len() < 3 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_INFO_FRAME_DATA_BLOCK,
+            length: payload.len(),
+            minimum: 3,
+        });
+    }
+    let header_length = usize::from(payload[1] >> 5);
+    let entries_offset = 3 + header_length;
+    if payload.len() < entries_offset {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_INFO_FRAME_DATA_BLOCK,
+            length: payload.len(),
+            minimum: entries_offset,
+        });
+    }
+    let mut entries = Vec::new();
+    let mut offset = entries_offset;
+    while offset < payload.len() {
+        let byte = payload[offset];
+        if byte >> 5 != 0 {
+            return Err(ExtensionError::InvalidCtaInfoFrameEntry {
+                offset,
+                reason: "entry payload-size bits are not zero",
+            });
+        }
+        let info_frame_type = byte & 0x1F;
+        let entry_len = if info_frame_type == 1 { 4 } else { 1 };
+        if payload.len() - offset < entry_len {
+            return Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: CTA_EXT_INFO_FRAME_DATA_BLOCK,
+                length: payload.len(),
+                minimum: offset + entry_len,
+            });
+        }
+        let raw = payload[offset..offset + entry_len].to_vec();
+        let oui = (info_frame_type == 1).then(|| {
+            [
+                payload[offset + 1],
+                payload[offset + 2],
+                payload[offset + 3],
+            ]
+        });
+        entries.push(CtaInfoFrameEntry {
+            info_frame_type,
+            oui,
+            raw,
+        });
+        offset += entry_len;
+    }
+    Ok(CtaInfoFrameDataBlock {
+        vsif_count: payload[2],
+        header: payload[3..entries_offset].to_vec(),
+        entries,
+        raw: payload.to_vec(),
+    })
+}
+
+fn decode_hdmi_forum_sink_capability(
+    payload: &[u8],
+) -> Result<CtaHdmiForumSinkCapability, ExtensionError> {
+    if payload.len() < 7 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_HDMI_FORUM_SCDB,
+            length: payload.len(),
+            minimum: 7,
+        });
+    }
+    let body = &payload[3..];
+    let max_tmds_character_rate_mhz = (body[1] != 0).then(|| u16::from(body[1]) * 5);
+    let vrr_min_hz = body.get(5).map(|&byte| byte & 0x3F).filter(|&hz| hz != 0);
+    let vrr_max_hz = if body.len() >= 7 {
+        let b5 = body[5];
+        let max = (u16::from(b5 & 0xC0) << 2) | u16::from(body[6]);
+        (max != 0).then_some(max)
+    } else {
+        None
+    };
+    Ok(CtaHdmiForumSinkCapability {
+        version: body[0],
+        max_tmds_character_rate_mhz,
+        scdc_flags: body[2],
+        max_frl_rate: Some(body[3] >> 4),
+        deep_color_420_flags: body[3] & 0x0F,
+        vrr_flags: body.get(4).copied(),
+        vrr_min_hz,
+        vrr_max_hz,
+        dsc_flags: body.get(7).copied(),
+        dsc_max_slices: body.get(8).copied(),
+        dsc_total_chunk_kbytes: body.get(9).copied(),
         raw: payload.to_vec(),
     })
 }
@@ -1501,6 +1663,213 @@ fn encode_dolby_audio(block: &CtaDolbyAudio) -> Result<CtaDataBlock, ExtensionWr
     Ok(CtaDataBlock { tag: 7, payload })
 }
 
+fn encode_info_frame_data_block(
+    block: &CtaInfoFrameDataBlock,
+) -> Result<CtaDataBlock, ExtensionWriteError> {
+    if block.raw.first().copied() != Some(CTA_EXT_INFO_FRAME_DATA_BLOCK) {
+        return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+            expected_tag: CTA_EXT_INFO_FRAME_DATA_BLOCK,
+            actual_tag: block.raw.first().copied(),
+            length: block.raw.len(),
+        });
+    }
+    if block.raw.len() < 3 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: block.raw.len(),
+            minimum: 3,
+        });
+    }
+    if block.header.len() > 7 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "header_length",
+            value: block.header.len().min(usize::from(u8::MAX)) as u8,
+            maximum: 7,
+        });
+    }
+    let mut payload = Vec::with_capacity(
+        3 + block.header.len()
+            + block
+                .entries
+                .iter()
+                .map(|entry| if entry.info_frame_type == 1 { 4 } else { 1 })
+                .sum::<usize>(),
+    );
+    payload.push(CTA_EXT_INFO_FRAME_DATA_BLOCK);
+    payload.push(((block.header.len() as u8) << 5) | (block.raw[1] & 0x1F));
+    payload.push(block.vsif_count);
+    payload.extend_from_slice(&block.header);
+    for entry in &block.entries {
+        if entry.info_frame_type > 0x1F {
+            return Err(ExtensionWriteError::InvalidCtaField {
+                field: "info_frame_type",
+                value: entry.info_frame_type,
+                maximum: 0x1F,
+            });
+        }
+        if entry.info_frame_type == 1 {
+            let Some(oui) = entry.oui else {
+                return Err(ExtensionWriteError::InvalidCtaVendorField { field: "oui" });
+            };
+            payload.push(1);
+            payload.extend_from_slice(&oui);
+        } else {
+            if entry.oui.is_some() {
+                return Err(ExtensionWriteError::InvalidCtaVendorField { field: "oui" });
+            }
+            payload.push(entry.info_frame_type);
+        }
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_hdmi_forum_sink_capability(
+    block: &CtaHdmiForumSinkCapability,
+) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let raw = &block.raw;
+    if raw.first().copied() != Some(CTA_EXT_HDMI_FORUM_SCDB) {
+        return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+            expected_tag: CTA_EXT_HDMI_FORUM_SCDB,
+            actual_tag: raw.first().copied(),
+            length: raw.len(),
+        });
+    }
+    if raw.len() < 7 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: 7,
+        });
+    }
+    let mut payload = raw.clone();
+    payload[3] = block.version;
+    let encoded_rate = match block.max_tmds_character_rate_mhz {
+        None => 0,
+        Some(rate) if rate != 0 && rate % 5 == 0 && rate / 5 <= u16::from(u8::MAX) => {
+            (rate / 5) as u8
+        }
+        Some(rate) => {
+            return Err(ExtensionWriteError::InvalidCtaVendorRate {
+                field: "max_tmds_character_rate_mhz",
+                value: rate,
+            });
+        }
+    };
+    let decoded_rate = (raw[4] != 0).then(|| u16::from(raw[4]) * 5);
+    if block.max_tmds_character_rate_mhz != decoded_rate {
+        payload[4] = encoded_rate;
+    }
+    payload[5] = block.scdc_flags;
+    if let Some(frl) = block.max_frl_rate {
+        if frl > 6 {
+            return Err(ExtensionWriteError::InvalidCtaField {
+                field: "max_frl_rate",
+                value: frl,
+                maximum: 6,
+            });
+        }
+        payload[6] = (payload[6] & 0x0F) | (frl << 4);
+    } else if (raw[6] >> 4) != 0 {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "max_frl_rate",
+        });
+    }
+    if block.deep_color_420_flags > 0x0F {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "deep_color_420_flags",
+            value: block.deep_color_420_flags,
+            maximum: 0x0F,
+        });
+    }
+    payload[6] = (payload[6] & 0xF0) | (block.deep_color_420_flags & 0x0F);
+    if let Some(flags) = block.vrr_flags {
+        if raw.len() <= 7 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 8,
+            });
+        }
+        payload[7] = flags;
+    } else if raw.len() > 7 && raw[7] != 0 {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field: "vrr_flags" });
+    }
+    if let (Some(min), Some(max)) = (block.vrr_min_hz, block.vrr_max_hz)
+        && max > 0
+        && u16::from(min) > max
+    {
+        return Err(ExtensionWriteError::InvalidRefreshRateRange {
+            min_refresh_hz: min,
+            max_refresh_hz: max as u8,
+        });
+    }
+    if let Some(min) = block.vrr_min_hz {
+        if min > 63 {
+            return Err(ExtensionWriteError::InvalidCtaField {
+                field: "vrr_min_hz",
+                value: min,
+                maximum: 63,
+            });
+        }
+        if raw.len() <= 8 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 9,
+            });
+        }
+        payload[8] = (payload[8] & 0xC0) | (min & 0x3F);
+    }
+    if let Some(max) = block.vrr_max_hz {
+        if max > 1023 {
+            return Err(ExtensionWriteError::InvalidCtaVendorField {
+                field: "vrr_max_hz",
+            });
+        }
+        if raw.len() <= 9 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 10,
+            });
+        }
+        let upper = ((max >> 8) & 0x03) as u8;
+        payload[8] = (payload[8] & 0x3F) | (upper << 6);
+        payload[9] = (max & 0xFF) as u8;
+    }
+    if let Some(flags) = block.dsc_flags {
+        if raw.len() <= 10 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 11,
+            });
+        }
+        payload[10] = flags;
+    }
+    if let Some(slices) = block.dsc_max_slices {
+        if raw.len() <= 11 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 12,
+            });
+        }
+        payload[11] = slices;
+    }
+    if let Some(chunks) = block.dsc_total_chunk_kbytes {
+        if raw.len() <= 12 {
+            return Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: raw.len(),
+                minimum: 13,
+            });
+        }
+        payload[12] = chunks;
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
 impl CtaDataBlockView {
     /// Encode a typed CTA view without discarding fields represented by the view.
     pub fn to_data_block(&self) -> Result<CtaDataBlock, ExtensionWriteError> {
@@ -1635,6 +2004,9 @@ impl CtaDataBlockView {
                 payload[3] = adaptive_sync.max_refresh_hz;
                 Ok(CtaDataBlock { tag: 7, payload })
             }
+            Self::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(info)) => {
+                encode_info_frame_data_block(info)
+            }
             Self::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(eeodb)) => {
                 if eeodb.raw.first().copied() != Some(CTA_EXT_HDMI_FORUM_EEODB) {
                     return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
@@ -1653,6 +2025,9 @@ impl CtaDataBlockView {
                 let mut payload = eeodb.raw.clone();
                 payload[1] = eeodb.extension_count;
                 Ok(CtaDataBlock { tag: 7, payload })
+            }
+            Self::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(scdb)) => {
+                encode_hdmi_forum_sink_capability(scdb)
             }
             Self::Extended(CtaExtendedDataBlockView::VtdbType7 { timing, extra }) => {
                 if extra.len() > 7 {
@@ -2422,6 +2797,11 @@ impl CtaDataBlock {
                     }),
                 ))
             }
+            0x20 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::InfoFrameDataBlock(decode_info_frame_data_block(
+                    &self.payload,
+                )?),
+            )),
             0x22 => {
                 if self.payload.len() < 22 {
                     return Err(ExtensionError::TruncatedExtendedDataBlock {
@@ -2515,6 +2895,11 @@ impl CtaDataBlock {
                     }),
                 ))
             }
+            0x79 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::HdmiForumSinkCapability(
+                    decode_hdmi_forum_sink_capability(&self.payload)?,
+                ),
+            )),
             extended_tag => Ok(CtaDataBlockView::Extended(
                 CtaExtendedDataBlockView::Unknown {
                     extended_tag,

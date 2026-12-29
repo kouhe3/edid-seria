@@ -8,10 +8,10 @@ pub use cta::{
     CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
     CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
     CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2,
-    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiForumEeodb, CtaHdr10PlusVsvdb,
-    CtaHdrDynamicMetadataEntry, CtaHeader, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
-    CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode,
-    CtaY420Support,
+    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiForumEeodb, CtaHdmiForumSinkCapability,
+    CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry, CtaHeader, CtaInfoFrameDataBlock,
+    CtaInfoFrameEntry, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock, CtaVendorSpecificBlock,
+    CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode, CtaY420Support,
 };
 
 /// Recognized kind of an EDID extension block.
@@ -5349,6 +5349,13 @@ pub enum ExtensionError {
         /// Minimum payload length including the extended tag.
         minimum: usize,
     },
+    /// A CTA InfoFrame Data Block entry has an invalid layout.
+    InvalidCtaInfoFrameEntry {
+        /// Byte offset of the entry within the extended payload.
+        offset: usize,
+        /// Description of the invalid layout.
+        reason: &'static str,
+    },
     /// A CTA DisplayID VTDB payload does not match its descriptor layout.
     InvalidCtaVtdbLength {
         /// CTA extended tag (`0x22` or `0x2A`).
@@ -5564,6 +5571,10 @@ impl std::fmt::Display for ExtensionError {
             } => write!(
                 f,
                 "CTA extended data block tag 0x{extended_tag:02X} has length {length}, minimum is {minimum}"
+            ),
+            Self::InvalidCtaInfoFrameEntry { offset, reason } => write!(
+                f,
+                "CTA InfoFrame data block entry at offset {offset} is invalid: {reason}"
             ),
             Self::InvalidCtaVtdbLength {
                 extended_tag,
@@ -6622,7 +6633,8 @@ mod tests {
         CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
         CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
         CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
-        CtaHdmiForumEeodb, CtaHdr10PlusVsvdb, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
+        CtaHdmiForumEeodb, CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaInfoFrameDataBlock,
+        CtaInfoFrameEntry, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
         CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode,
         CtaY420Support, DisplayIdAnalogInterfaceType, DisplayIdAspectRatio,
         DisplayIdBrightnessLuminanceRange, DisplayIdColorCharacteristics, DisplayIdColorPoint,
@@ -10481,6 +10493,510 @@ mod tests {
                 minimum: 2,
             })
         ));
+    }
+
+    #[test]
+    fn cta_info_frame_data_block_roundtrip_and_errors() {
+        // Real Hitachi block: no header, no VSIFs, one SPD InfoFrame entry.
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x20, 0x00, 0x00, 0x03],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(info)) = &view
+        else {
+            panic!("expected InfoFrameDataBlock view");
+        };
+        assert_eq!(info.header_length(), 0);
+        assert_eq!(info.header, Vec::<u8>::new());
+        assert_eq!(info.vsif_count, 0);
+        assert_eq!(
+            info.entries,
+            vec![CtaInfoFrameEntry {
+                info_frame_type: 3,
+                oui: None,
+                raw: vec![0x03],
+            }]
+        );
+        assert_eq!(info.raw, block.payload);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // Real Insignia block: three VSIFs declared, no entry bytes present.
+        let no_entries = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x20, 0x00, 0x03],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(info)) =
+            no_entries.view().unwrap()
+        else {
+            panic!("expected InfoFrameDataBlock view");
+        };
+        assert_eq!(info.vsif_count, 3);
+        assert!(info.entries.is_empty());
+        let encoded =
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(info))
+                .to_data_block()
+                .unwrap();
+        assert_eq!(encoded, no_entries);
+
+        // Synthetic block with header bytes, VSIF OUIs, and ordinary entries.
+        let raw_block = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x20, 0x45, 0x02, 0xAA, 0xBB, 0x01, 0x46, 0xD0, 0x00, 0x02, 0x01, 0x11, 0x22, 0x33,
+            ],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(mut edited)) =
+            raw_block.view().unwrap()
+        else {
+            panic!("expected InfoFrameDataBlock view");
+        };
+        assert_eq!(edited.header_length(), 2);
+        assert_eq!(edited.header, vec![0xAA, 0xBB]);
+        assert_eq!(edited.vsif_count, 2);
+        assert_eq!(edited.entries.len(), 3);
+        assert_eq!(
+            edited.entries[0],
+            CtaInfoFrameEntry {
+                info_frame_type: 1,
+                oui: Some([0x46, 0xD0, 0x00]),
+                raw: vec![0x01, 0x46, 0xD0, 0x00],
+            }
+        );
+        assert_eq!(
+            edited.entries[1],
+            CtaInfoFrameEntry {
+                info_frame_type: 2,
+                oui: None,
+                raw: vec![0x02],
+            }
+        );
+        assert_eq!(
+            edited.entries[2],
+            CtaInfoFrameEntry {
+                info_frame_type: 1,
+                oui: Some([0x11, 0x22, 0x33]),
+                raw: vec![0x01, 0x11, 0x22, 0x33],
+            }
+        );
+        edited.header.push(0xCC);
+        edited.vsif_count = 7;
+        edited.entries[1].info_frame_type = 4;
+        let encoded =
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(edited))
+                .to_data_block()
+                .unwrap();
+        assert_eq!(
+            encoded.payload,
+            vec![
+                0x20, 0x65, 0x07, 0xAA, 0xBB, 0xCC, 0x01, 0x46, 0xD0, 0x00, 0x04, 0x01, 0x11, 0x22,
+                0x33,
+            ]
+        );
+
+        // Decode-side truncation and reserved entry-bit errors.
+        for (payload, length, minimum) in [
+            (vec![0x20], 1, 3),
+            (vec![0x20, 0x00], 2, 3),
+            (vec![0x20, 0x40, 0x00], 3, 5),
+            (vec![0x20, 0x00, 0x00, 0x01, 0x46, 0xD0], 6, 7),
+        ] {
+            assert!(matches!(
+                CtaDataBlock { tag: 7, payload }.view(),
+                Err(ExtensionError::TruncatedExtendedDataBlock {
+                    extended_tag: 0x20,
+                    length: actual,
+                    minimum: actual_min,
+                }) if actual == length && actual_min == minimum
+            ));
+        }
+        assert!(matches!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x20, 0x00, 0x00, 0x23],
+            }
+            .view(),
+            Err(ExtensionError::InvalidCtaInfoFrameEntry {
+                offset: 3,
+                reason: "entry payload-size bits are not zero",
+            })
+        ));
+
+        // Encoder validation.
+        let base = CtaInfoFrameDataBlock {
+            vsif_count: 0,
+            header: Vec::new(),
+            entries: Vec::new(),
+            raw: vec![0x20, 0x00, 0x00],
+        };
+        let encode = |block: CtaInfoFrameDataBlock| {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::InfoFrameDataBlock(block))
+                .to_data_block()
+        };
+        assert!(matches!(
+            encode(CtaInfoFrameDataBlock {
+                raw: vec![0x21, 0x00, 0x00],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+                expected_tag: 0x20,
+                actual_tag: Some(0x21),
+                length: 3,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaInfoFrameDataBlock {
+                raw: vec![0x20],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 1,
+                minimum: 3,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaInfoFrameDataBlock {
+                header: vec![0; 8],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "header_length",
+                value: 8,
+                maximum: 7,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaInfoFrameDataBlock {
+                entries: vec![CtaInfoFrameEntry {
+                    info_frame_type: 32,
+                    oui: None,
+                    raw: vec![32],
+                }],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "info_frame_type",
+                value: 32,
+                maximum: 31,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaInfoFrameDataBlock {
+                entries: vec![CtaInfoFrameEntry {
+                    info_frame_type: 1,
+                    oui: None,
+                    raw: vec![1],
+                }],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaVendorField { field: "oui" })
+        ));
+        assert!(matches!(
+            encode(CtaInfoFrameDataBlock {
+                entries: vec![CtaInfoFrameEntry {
+                    info_frame_type: 2,
+                    oui: Some([0x11, 0x22, 0x33]),
+                    raw: vec![2],
+                }],
+                ..base
+            }),
+            Err(ExtensionWriteError::InvalidCtaVendorField { field: "oui" })
+        ));
+    }
+
+    #[test]
+    fn cta_hdmi_forum_sink_capability_roundtrip_and_errors() {
+        // Real Vizio SCDB: version 1, 600 MHz, SCDC, ALLM, VRR 40-60 Hz.
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x79, 0x00, 0x00, 0x01, 0x78, 0x80, 0x00, 0x02, 0x28, 0x3C],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(scdb)) =
+            &view
+        else {
+            panic!("expected HdmiForumSinkCapability view");
+        };
+        assert_eq!(scdb.version, 1);
+        assert_eq!(scdb.max_tmds_character_rate_mhz, Some(600));
+        assert_eq!(scdb.scdc_flags, 0x80);
+        assert_eq!(scdb.max_frl_rate, Some(0));
+        assert_eq!(scdb.deep_color_420_flags, 0);
+        assert_eq!(scdb.vrr_flags, Some(0x02));
+        assert_eq!(scdb.vrr_min_hz, Some(40));
+        assert_eq!(scdb.vrr_max_hz, Some(60));
+        assert_eq!(scdb.dsc_flags, None);
+        assert_eq!(scdb.dsc_max_slices, None);
+        assert_eq!(scdb.dsc_total_chunk_kbytes, None);
+        assert_eq!(scdb.raw, block.payload);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // Real 13-byte Vizio SCDB with DSC fields present.
+        let full = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x79, 0x00, 0x00, 0x01, 0x00, 0x00, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(scdb)) =
+            full.view().unwrap()
+        else {
+            panic!("expected HdmiForumSinkCapability view");
+        };
+        assert_eq!(scdb.max_tmds_character_rate_mhz, None);
+        assert_eq!(scdb.max_frl_rate, Some(0));
+        assert_eq!(scdb.deep_color_420_flags, 0x08);
+        assert_eq!(scdb.vrr_min_hz, None);
+        assert_eq!(scdb.vrr_max_hz, None);
+        assert_eq!(scdb.dsc_flags, Some(0));
+        assert_eq!(scdb.dsc_max_slices, Some(0));
+        assert_eq!(scdb.dsc_total_chunk_kbytes, Some(0));
+        let encoded =
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(scdb))
+                .to_data_block()
+                .unwrap();
+        assert_eq!(encoded, full);
+
+        // Editing every field preserves reserved bytes 1..2.
+        let raw_block = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x79, 0xAA, 0xBB, 0x01, 0x00, 0x00, 0x00, 0x02, 0x30, 0x3C, 0x00, 0x00, 0x00,
+            ],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(
+            mut edited,
+        )) = raw_block.view().unwrap()
+        else {
+            panic!("expected HdmiForumSinkCapability view");
+        };
+        assert_eq!(edited.vrr_min_hz, Some(48));
+        assert_eq!(edited.vrr_max_hz, Some(60));
+        assert_eq!(edited.dsc_flags, Some(0));
+        edited.version = 2;
+        edited.max_tmds_character_rate_mhz = Some(600);
+        edited.scdc_flags = 0x80;
+        edited.max_frl_rate = Some(6);
+        edited.deep_color_420_flags = 0x08;
+        edited.vrr_flags = Some(0x03);
+        edited.vrr_min_hz = Some(48);
+        edited.vrr_max_hz = Some(144);
+        edited.dsc_flags = Some(0x80);
+        edited.dsc_max_slices = Some(0x28);
+        edited.dsc_total_chunk_kbytes = Some(0x3C);
+        let encoded =
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(edited))
+                .to_data_block()
+                .unwrap();
+        assert_eq!(
+            encoded.payload,
+            vec![
+                0x79, 0xAA, 0xBB, 0x02, 0x78, 0x80, 0x68, 0x03, 0x30, 0x90, 0x80, 0x28, 0x3C,
+            ]
+        );
+
+        // VRRmax uses two high bits from byte 8 and one full byte from byte 9.
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(mut wide)) =
+            encoded.view().unwrap()
+        else {
+            panic!("expected HdmiForumSinkCapability view");
+        };
+        wide.vrr_max_hz = Some(300);
+        let encoded =
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(wide))
+                .to_data_block()
+                .unwrap();
+        assert_eq!(encoded.payload[8], 0x70);
+        assert_eq!(encoded.payload[9], 0x2C);
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(scdb)) =
+            encoded.view().unwrap()
+        else {
+            panic!("expected HdmiForumSinkCapability view");
+        };
+        assert_eq!(scdb.vrr_min_hz, Some(48));
+        assert_eq!(scdb.vrr_max_hz, Some(300));
+
+        // Decode-side truncation.
+        assert!(matches!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x79, 0x00, 0x00, 0x01, 0x00, 0x00],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x79,
+                length: 6,
+                minimum: 7,
+            })
+        ));
+
+        // Encoder validation.
+        let base = CtaHdmiForumSinkCapability {
+            version: 1,
+            max_tmds_character_rate_mhz: None,
+            scdc_flags: 0,
+            max_frl_rate: Some(0),
+            deep_color_420_flags: 0,
+            vrr_flags: None,
+            vrr_min_hz: None,
+            vrr_max_hz: None,
+            dsc_flags: None,
+            dsc_max_slices: None,
+            dsc_total_chunk_kbytes: None,
+            raw: vec![0x79, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+        };
+        let encode = |block: CtaHdmiForumSinkCapability| {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(block))
+                .to_data_block()
+        };
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                raw: vec![0x78, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+                expected_tag: 0x79,
+                actual_tag: Some(0x78),
+                length: 7,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                raw: vec![0x79, 0x00, 0x00],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 3,
+                minimum: 7,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                max_tmds_character_rate_mhz: Some(123),
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaVendorRate {
+                field: "max_tmds_character_rate_mhz",
+                value: 123,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                max_frl_rate: Some(7),
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "max_frl_rate",
+                value: 7,
+                maximum: 6,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                max_frl_rate: None,
+                raw: vec![
+                    0x79, 0x00, 0x00, 0x01, 0x00, 0x00, 0x20, 0x00, 0, 0, 0, 0, 0
+                ],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaVendorField {
+                field: "max_frl_rate",
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                deep_color_420_flags: 0x10,
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "deep_color_420_flags",
+                value: 0x10,
+                maximum: 0x0F,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                vrr_flags: Some(0x02),
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 7,
+                minimum: 8,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                vrr_flags: None,
+                raw: vec![
+                    0x79, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0, 0, 0, 0, 0
+                ],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaVendorField { field: "vrr_flags" })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                vrr_min_hz: Some(64),
+                raw: vec![0x79, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "vrr_min_hz",
+                value: 64,
+                maximum: 63,
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                vrr_max_hz: Some(1024),
+                raw: vec![0x79, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaVendorField {
+                field: "vrr_max_hz",
+            })
+        ));
+        assert!(matches!(
+            encode(CtaHdmiForumSinkCapability {
+                vrr_min_hz: Some(60),
+                vrr_max_hz: Some(40),
+                raw: vec![0x79, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidRefreshRateRange {
+                min_refresh_hz: 60,
+                max_refresh_hz: 40,
+            })
+        ));
+        // Optional fields require their byte in raw.
+        for (raw, patch, length, minimum) in [
+            (vec![0x79, 0, 0, 1, 0, 0, 0, 0], 0u8, 8, 9),
+            (vec![0x79, 0, 0, 1, 0, 0, 0, 0, 0], 1, 9, 10),
+            (vec![0x79, 0, 0, 1, 0, 0, 0, 0, 0, 0], 2, 10, 11),
+            (vec![0x79, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], 3, 11, 12),
+            (vec![0x79, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0], 4, 12, 13),
+        ] {
+            let mut block = base.clone();
+            block.raw = raw;
+            match patch {
+                0 => block.vrr_min_hz = Some(48),
+                1 => block.vrr_max_hz = Some(60),
+                2 => block.dsc_flags = Some(0x80),
+                3 => block.dsc_max_slices = Some(0x28),
+                _ => block.dsc_total_chunk_kbytes = Some(0x3C),
+            }
+            assert!(matches!(
+                encode(block),
+                Err(ExtensionWriteError::CtaPayloadTooShort {
+                    tag: 7,
+                    length: actual,
+                    minimum: actual_min,
+                }) if actual == length && actual_min == minimum
+            ));
+        }
     }
 
     #[test]

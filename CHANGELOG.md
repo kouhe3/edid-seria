@@ -6,6 +6,16 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- CTA-861 InfoFrame Data Block typed view (extended tag `0x20`):
+  `CtaInfoFrameDataBlock` / `CtaInfoFrameEntry` with the VSIF count,
+  optional header bytes, InfoFrame entries (Vendor-Specific entries carry
+  their OUI), and an encoder that preserves reserved header bits.
+- HDMI Forum Sink Capability Data Block typed view (extended tag `0x79`):
+  `CtaHdmiForumSinkCapability` with version, TMDS character rate, SCDC
+  flags, FRL/Deep Color 4:2:0 flags, VRR/ALLM gaming flags, VRR range, and
+  DSC fields, plus an encoder preserving reserved bytes and trailing bytes.
+- Real-hardware fixtures for an InfoFrame Data Block (Hitachi HEC0000) and
+  an HDMI Forum Sink Capability Data Block (Vizio VIZ1044).
 - CTA-861 Vendor-Specific Audio Data Blocks (extended tag `0x11`):
   `CtaVendorSpecificAudioBlock` with a verbatim OUI/payload fallback, typed
   Dolby Audio VSADB fields (version, headphone/height/surround/center zone
