@@ -36,7 +36,8 @@ CRU-style display override tools.
    modeled CTA typed views (including representable vendor tails, vendor-specific
    video blocks with Dolby Vision/HDR10+ decoding, vendor-specific audio blocks
    with Dolby Audio decoding, the HDMI Forum EEODB override and Sink
-   Capability block, InfoFrame blocks, and DisplayID Type VII/X VTDBs),
+   Capability block, Video Format Preference and HDMI Audio blocks, InfoFrame
+   blocks, and DisplayID Type VII/X VTDBs),
    while raw CTA blocks remain available for unknown or reserved data.
    CTA capability flags/header and DTD collections can be edited with checked
    mutation APIs.

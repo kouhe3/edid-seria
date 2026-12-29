@@ -9,12 +9,14 @@
 use std::path::PathBuf;
 
 use edid_seria::{
-    CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionInterface, CtaDolbyVisionVsvdb,
-    CtaExtendedDataBlockView, CtaVendorSpecificAudioBlock, CtaVendorSpecificVideoBlock,
-    DigitalBitDepth, DigitalInterface, DisplayIdColorPoint, DisplayIdColorPrimaries,
-    DisplayIdContentProtection, DisplayIdDataBlockView, DisplayIdInterfaceType,
-    DisplayIdSpreadSpectrum, DisplayTiming, Edid, EdidError, FeatureColorSupport,
-    VideoInputDefinition, serialize_resolutions, serialize_resolutions_checked,
+    CtaAudioDescriptor, CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionInterface,
+    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiAudio3dLayout,
+    CtaHdmiAudio3dSpeakerAllocation, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
+    CtaVendorSpecificVideoBlock, CtaVideoFormatPreferenceReference, DigitalBitDepth,
+    DigitalInterface, DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdContentProtection,
+    DisplayIdDataBlockView, DisplayIdInterfaceType, DisplayIdSpreadSpectrum, DisplayTiming, Edid,
+    EdidError, FeatureColorSupport, VideoInputDefinition, serialize_resolutions,
+    serialize_resolutions_checked,
 };
 
 struct Case {
@@ -180,6 +182,24 @@ const CORPUS: &[Case] = &[
         vrr_ranges: &[(40, 60)],
         eeodb: None,
     },
+    Case {
+        file: "linuxhw-philips-phl0000-2e1586318014.bin",
+        extension_blocks: 1,
+        display_id_tags: &[],
+        resolutions: &[(3840, 2160), (1920, 1080), (720, 480)],
+        timings: 4,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
+    Case {
+        file: "linuxhw-tcl-tcl5655-1723ff2dc6d1.bin",
+        extension_blocks: 1,
+        display_id_tags: &[],
+        resolutions: &[(1920, 1080), (1366, 768), (1280, 720)],
+        timings: 4,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
 ];
 
 fn load(file: &str) -> Vec<u8> {
@@ -325,6 +345,75 @@ fn vsp_vesa_dmt_bitmap_is_typed_and_aggregated() {
         })
         .collect();
     assert_eq!(dmt_codes, vec![0x1C, 0x23, 0x33, 0x3A, 0x45]);
+}
+
+#[test]
+fn philips_video_format_preference_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-philips-phl0000-2e1586318014.bin")).unwrap();
+    let cta = &edid.extensions[0];
+    let preferences = cta.cta_video_format_preferences().unwrap();
+    assert_eq!(preferences.len(), 1);
+    assert_eq!(preferences[0].svrs, vec![0x61, 0x5D, 0x5F, 0x10]);
+    assert_eq!(
+        preferences[0].references(),
+        vec![
+            CtaVideoFormatPreferenceReference::Vic(97),
+            CtaVideoFormatPreferenceReference::Vic(93),
+            CtaVideoFormatPreferenceReference::Vic(95),
+            CtaVideoFormatPreferenceReference::Vic(16),
+        ]
+    );
+    let block = cta
+        .cta_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.payload.first().copied() == Some(0x0D))
+        .unwrap();
+    assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
+}
+
+#[test]
+fn tcl_hdmi_audio_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-tcl-tcl5655-1723ff2dc6d1.bin")).unwrap();
+    let cta = &edid.extensions[0];
+    let audio_blocks = cta.cta_hdmi_audio_blocks().unwrap();
+    assert_eq!(audio_blocks.len(), 1);
+    let audio = &audio_blocks[0];
+    assert_eq!(audio.max_streams, 1);
+    assert!(audio.ms_non_mixed);
+    assert_eq!(
+        audio.descriptors_3d,
+        vec![
+            CtaAudioDescriptor {
+                format: 1,
+                channels: 12,
+                sample_rates: 0x03,
+                format_specific: 0x01,
+            },
+            CtaAudioDescriptor {
+                format: 1,
+                channels: 12,
+                sample_rates: 0x03,
+                format_specific: 0x01,
+            },
+        ]
+    );
+    assert_eq!(
+        audio.speaker_allocation_3d,
+        Some(CtaHdmiAudio3dSpeakerAllocation {
+            speakers: CtaSpeakerAllocation {
+                raw_mask: [0x0F, 0x00, 0x00]
+            },
+            layout: CtaHdmiAudio3dLayout::Layout10_2,
+        })
+    );
+    let block = cta
+        .cta_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.payload.first().copied() == Some(0x12))
+        .unwrap();
+    assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
 }
 
 #[test]

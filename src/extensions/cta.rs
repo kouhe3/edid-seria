@@ -154,6 +154,122 @@ impl CtaColorimetry {
     }
 }
 
+/// One Short Video Reference entry in a CTA Video Format Preference Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaVideoFormatPreferenceReference {
+    /// A Video Identification Code reference (SVR values 1..=127 and 193..=253).
+    Vic(u8),
+    /// A Detailed Timing Descriptor number reference (SVR values 129..=144 give DTD numbers 1..=16).
+    Dtd(u8),
+    /// A reserved or unused SVR value, preserved verbatim.
+    Reserved(u8),
+}
+
+/// A CTA-861 Video Format Preference Data Block (extended tag `0x0D`).
+///
+/// The payload bytes are Short Video References (SVRs) in preference order.
+/// Every byte is preserved verbatim; use [`Self::references`] to classify the
+/// SVRs as VIC references, DTD number references, or reserved values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaVideoFormatPreference {
+    /// Short Video Reference bytes in preference order.
+    pub svrs: Vec<u8>,
+}
+
+impl CtaVideoFormatPreference {
+    /// Classify one Short Video Reference byte.
+    ///
+    /// Values 1..=127 and 193..=253 reference VICs, values 129..=144
+    /// reference DTD numbers 1..=16, and all other values are reserved.
+    #[must_use]
+    pub const fn classify_svr(svr: u8) -> CtaVideoFormatPreferenceReference {
+        if (svr >= 1 && svr <= 127) || (svr >= 193 && svr <= 253) {
+            CtaVideoFormatPreferenceReference::Vic(svr)
+        } else if svr >= 129 && svr <= 144 {
+            CtaVideoFormatPreferenceReference::Dtd(svr - 128)
+        } else {
+            CtaVideoFormatPreferenceReference::Reserved(svr)
+        }
+    }
+
+    /// Classify all Short Video References in preference order.
+    #[must_use]
+    pub fn references(&self) -> Vec<CtaVideoFormatPreferenceReference> {
+        self.svrs
+            .iter()
+            .map(|&svr| Self::classify_svr(svr))
+            .collect()
+    }
+}
+
+/// Channel layout in a CTA HDMI Audio Data Block 3D speaker allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaHdmiAudio3dLayout {
+    /// 10.2 channels (code 1).
+    Layout10_2,
+    /// 22.2 channels (code 2).
+    Layout22_2,
+    /// 30.2 channels (code 3).
+    Layout30_2,
+    /// A reserved code, preserved verbatim.
+    Reserved(u8),
+}
+
+impl CtaHdmiAudio3dLayout {
+    /// Decode the 4-bit layout code from the high nibble of the allocation byte.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Layout10_2,
+            2 => Self::Layout22_2,
+            3 => Self::Layout30_2,
+            other => Self::Reserved(other),
+        }
+    }
+
+    /// Return the 4-bit layout code.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Layout10_2 => 1,
+            Self::Layout22_2 => 2,
+            Self::Layout30_2 => 3,
+            Self::Reserved(code) => code,
+        }
+    }
+}
+
+/// The 3D speaker allocation descriptor ending a CTA HDMI Audio Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaHdmiAudio3dSpeakerAllocation {
+    /// Speaker presence bitmask, using the Speaker Allocation Data Block layout.
+    pub speakers: CtaSpeakerAllocation,
+    /// 3D channel layout.
+    pub layout: CtaHdmiAudio3dLayout,
+}
+
+/// A CTA-861 HDMI Audio Data Block (extended tag `0x12`).
+///
+/// The block advertises HDMI Multi-Stream Audio and HDMI 3D Audio. Its first
+/// data byte holds the maximum stream count minus one in bits 1..0 and the MS
+/// NonMixed flag in bit 2; the second holds the 3D descriptor count in bits
+/// 2..0. Each 3D descriptor is four bytes with the same fields as a Short
+/// Audio Descriptor but up to 32 channels; when descriptors are present, a
+/// four-byte 3D speaker allocation follows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaHdmiAudio {
+    /// Maximum simultaneous audio streams (1..=4, encoded as value minus one).
+    pub max_streams: u8,
+    /// Supports Multi-Stream NonMixed audio (byte 1 bit 2).
+    pub ms_non_mixed: bool,
+    /// HDMI 3D Audio descriptors in source order.
+    pub descriptors_3d: Vec<CtaAudioDescriptor>,
+    /// 3D speaker allocation, present exactly when `descriptors_3d` is non-empty.
+    pub speaker_allocation_3d: Option<CtaHdmiAudio3dSpeakerAllocation>,
+    /// Original extended-tag-prefixed payload (`[0x12, ...]`).
+    pub raw: Vec<u8>,
+}
+
 /// A CTA Video Capability Data Block (Extended Tag 0x00).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CtaVideoCapability {
@@ -837,6 +953,8 @@ pub enum CtaExtendedDataBlockView {
         /// Original extended-tag-prefixed payload.
         raw: Vec<u8>,
     },
+    /// CTA-861 Video Format Preference Data Block, extended tag 0x0D.
+    VideoFormatPreference(CtaVideoFormatPreference),
     /// YCbCr 4:2:0 Video Data Block, extended tag 0x0E.
     Y420Video {
         /// 4:2:0-only Video Identification Code entries.
@@ -847,6 +965,8 @@ pub enum CtaExtendedDataBlockView {
         /// Original extended-tag-prefixed payload.
         raw: Vec<u8>,
     },
+    /// CTA-861 HDMI Audio Data Block, extended tag 0x12.
+    HdmiAudio(CtaHdmiAudio),
     /// CTA Adaptive-Sync Data Block, extended tag 0x1A.
     AdaptiveSync(CtaAdaptiveSync),
     /// CTA InfoFrame Data Block, extended tag 0x20.
@@ -1185,6 +1305,58 @@ fn vendor_specific_audio_payload_template(
         });
     }
     Ok(raw.to_vec())
+}
+
+fn decode_hdmi_audio(payload: &[u8]) -> Result<CtaHdmiAudio, ExtensionError> {
+    const EXTENDED_TAG: u8 = 0x12;
+    if payload.len() < 3 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: EXTENDED_TAG,
+            length: payload.len(),
+            minimum: 3,
+        });
+    }
+    let flags = payload[1];
+    let max_streams = (flags & 0x03) + 1;
+    let ms_non_mixed = flags & 0x04 != 0;
+    let descriptor_count = usize::from(payload[2] & 0x07);
+    let speaker_bytes = if descriptor_count > 0 { 4 } else { 0 };
+    let minimum = 3 + descriptor_count * 4 + speaker_bytes;
+    if payload.len() < minimum {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: EXTENDED_TAG,
+            length: payload.len(),
+            minimum,
+        });
+    }
+    let mut descriptors_3d = Vec::with_capacity(descriptor_count);
+    for index in 0..descriptor_count {
+        let offset = 3 + index * 4;
+        descriptors_3d.push(CtaAudioDescriptor {
+            format: payload[offset] & 0x0F,
+            channels: (payload[offset + 1] & 0x1F) + 1,
+            sample_rates: payload[offset + 2] & 0x7F,
+            format_specific: payload[offset + 3],
+        });
+    }
+    let speaker_allocation_3d = if descriptor_count > 0 {
+        let offset = 3 + descriptor_count * 4;
+        Some(CtaHdmiAudio3dSpeakerAllocation {
+            speakers: CtaSpeakerAllocation {
+                raw_mask: [payload[offset], payload[offset + 1], payload[offset + 2]],
+            },
+            layout: CtaHdmiAudio3dLayout::from_code(payload[offset + 3] >> 4),
+        })
+    } else {
+        None
+    };
+    Ok(CtaHdmiAudio {
+        max_streams,
+        ms_non_mixed,
+        descriptors_3d,
+        speaker_allocation_3d,
+        raw: payload.to_vec(),
+    })
 }
 
 fn decode_dolby_audio(payload: &[u8]) -> Result<CtaDolbyAudio, ExtensionError> {
@@ -1682,6 +1854,96 @@ fn encode_hdr10_plus(block: &CtaHdr10PlusVsvdb) -> Result<CtaDataBlock, Extensio
     Ok(CtaDataBlock { tag: 7, payload })
 }
 
+fn encode_hdmi_audio(block: &CtaHdmiAudio) -> Result<CtaDataBlock, ExtensionWriteError> {
+    if block.raw.first().copied() != Some(0x12) {
+        return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+            expected_tag: 0x12,
+            actual_tag: block.raw.first().copied(),
+            length: block.raw.len(),
+        });
+    }
+    if block.raw.len() < 3 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: block.raw.len(),
+            minimum: 3,
+        });
+    }
+    if !(1..=4).contains(&block.max_streams) {
+        return Err(ExtensionWriteError::InvalidCtaHdmiAudioStreamCount {
+            count: block.max_streams,
+        });
+    }
+    let descriptor_count = block.descriptors_3d.len();
+    if descriptor_count > 7 {
+        return Err(ExtensionWriteError::InvalidCtaHdmiAudioDescriptorCount {
+            count: descriptor_count,
+        });
+    }
+    if block.descriptors_3d.is_empty() == block.speaker_allocation_3d.is_some() {
+        return Err(ExtensionWriteError::InvalidCtaHdmiAudioLayout);
+    }
+
+    // Keep trailing bytes from the original payload after rebuilding the
+    // descriptors, so malformed extra bytes still survive a typed round-trip.
+    let original_count = usize::from(block.raw[2] & 0x07);
+    let original_minimum = 3 + original_count * 4 + if original_count > 0 { 4 } else { 0 };
+    let trailing = block.raw.get(original_minimum..).unwrap_or(&[]);
+
+    let mut payload = Vec::with_capacity(
+        3 + descriptor_count * 4 + if descriptor_count > 0 { 4 } else { 0 } + trailing.len(),
+    );
+    payload.push(0x12);
+    payload.push(
+        (block.raw[1] & 0xF8)
+            | ((block.max_streams - 1) & 0x03)
+            | (u8::from(block.ms_non_mixed) << 2),
+    );
+    payload.push((block.raw[2] & 0xF8) | ((descriptor_count as u8) & 0x07));
+    for (index, descriptor) in block.descriptors_3d.iter().enumerate() {
+        if !(1..=15).contains(&descriptor.format) {
+            return Err(ExtensionWriteError::InvalidCtaAudioFormat {
+                index,
+                format: descriptor.format,
+            });
+        }
+        if !(1..=32).contains(&descriptor.channels) {
+            return Err(ExtensionWriteError::InvalidCtaHdmiAudio3dChannels {
+                index,
+                channels: descriptor.channels,
+            });
+        }
+        if descriptor.sample_rates & 0x80 != 0 {
+            return Err(ExtensionWriteError::InvalidCtaAudioSampleRates {
+                index,
+                sample_rates: descriptor.sample_rates,
+            });
+        }
+        let offset = 3 + index * 4;
+        let template = block.raw.get(offset..offset + 4).unwrap_or(&[0; 4]);
+        payload.push((template[0] & 0xF0) | descriptor.format);
+        payload.push((template[1] & 0xE0) | (descriptor.channels - 1));
+        payload.push((template[2] & 0x80) | descriptor.sample_rates);
+        payload.push(descriptor.format_specific);
+    }
+    if let Some(allocation) = &block.speaker_allocation_3d {
+        let layout_code = allocation.layout.code();
+        if layout_code > 0x0F {
+            return Err(ExtensionWriteError::InvalidCtaField {
+                field: "hdmi_audio_3d_layout",
+                value: layout_code,
+                maximum: 0x0F,
+            });
+        }
+        let offset = 3 + descriptor_count * 4;
+        let reserved_low = block.raw.get(offset + 3).map_or(0, |byte| byte & 0x0F);
+        payload.extend_from_slice(&allocation.speakers.raw_mask);
+        payload.push((layout_code << 4) | reserved_low);
+    }
+    payload.extend_from_slice(trailing);
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
 fn encode_dolby_audio(block: &CtaDolbyAudio) -> Result<CtaDataBlock, ExtensionWriteError> {
     let mut payload = vendor_specific_audio_payload_template(&block.raw, DOLBY_OUI, 6)?;
     if !(1..=8).contains(&block.version) {
@@ -2131,6 +2393,20 @@ impl CtaDataBlockView {
                     payload: raw.clone(),
                 })
             }
+            Self::Extended(CtaExtendedDataBlockView::VideoFormatPreference(preference)) => {
+                if preference.svrs.is_empty() {
+                    return Err(ExtensionWriteError::CtaPayloadTooShort {
+                        tag: 7,
+                        length: 1,
+                        minimum: 2,
+                    });
+                }
+                let mut payload = Vec::with_capacity(1 + preference.svrs.len());
+                payload.push(0x0D);
+                payload.extend_from_slice(&preference.svrs);
+                Ok(CtaDataBlock { tag: 7, payload })
+            }
+            Self::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) => encode_hdmi_audio(audio),
             Self::VendorSpecific(CtaVendorSpecificBlock::Hdmi14b {
                 physical_address,
                 max_tmds_clock_mhz,
@@ -2747,6 +3023,20 @@ impl CtaDataBlock {
                     },
                 ))
             }
+            0x0D => {
+                if self.payload.len() < 2 {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 2,
+                    });
+                }
+                Ok(CtaDataBlockView::Extended(
+                    CtaExtendedDataBlockView::VideoFormatPreference(CtaVideoFormatPreference {
+                        svrs: self.payload[1..].to_vec(),
+                    }),
+                ))
+            }
             0x0E => {
                 if self.payload.len() < 2 {
                     return Err(ExtensionError::TruncatedExtendedDataBlock {
@@ -2798,6 +3088,9 @@ impl CtaDataBlock {
                     CtaExtendedDataBlockView::VendorSpecificAudio(block),
                 ))
             }
+            0x12 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::HdmiAudio(decode_hdmi_audio(&self.payload)?),
+            )),
             0x1A => {
                 if self.payload.len() < 4 {
                     return Err(ExtensionError::TruncatedExtendedDataBlock {

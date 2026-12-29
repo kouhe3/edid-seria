@@ -6,6 +6,18 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- CTA-861 Video Format Preference Data Block typed view (extended tag `0x0D`):
+  `CtaVideoFormatPreference` with the Short Video Reference list, a
+  `CtaVideoFormatPreferenceReference` classifier for VIC/DTD/reserved SVRs,
+  the `cta_video_format_preferences` accessor, and a verbatim encoder.
+- CTA-861 HDMI Audio Data Block typed view (extended tag `0x12`):
+  `CtaHdmiAudio` with maximum stream count, MS NonMixed, 3D audio descriptors
+  (up to 32 channels), the optional 3D speaker allocation and channel layout
+  (`CtaHdmiAudio3dSpeakerAllocation` / `CtaHdmiAudio3dLayout`), the
+  `cta_hdmi_audio_blocks` accessor, and an encoder preserving reserved bits
+  and trailing bytes.
+- Real-hardware fixtures for a Video Format Preference Data Block (Philips
+  PHL0000) and an HDMI Audio Data Block (TCL TCL5655).
 - CTA-861 InfoFrame Data Block typed view (extended tag `0x20`):
   `CtaInfoFrameDataBlock` / `CtaInfoFrameEntry` with the VSIF count,
   optional header bytes, InfoFrame entries (Vendor-Specific entries carry

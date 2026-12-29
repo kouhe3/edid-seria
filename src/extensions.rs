@@ -8,10 +8,12 @@ pub use cta::{
     CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
     CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
     CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2,
-    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiForumEeodb, CtaHdmiForumSinkCapability,
+    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiAudio, CtaHdmiAudio3dLayout,
+    CtaHdmiAudio3dSpeakerAllocation, CtaHdmiForumEeodb, CtaHdmiForumSinkCapability,
     CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry, CtaHeader, CtaInfoFrameDataBlock,
     CtaInfoFrameEntry, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock, CtaVendorSpecificBlock,
-    CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode, CtaY420Support,
+    CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoFormatPreference,
+    CtaVideoFormatPreferenceReference, CtaVideoMode, CtaY420Support,
 };
 
 /// Recognized kind of an EDID extension block.
@@ -2286,6 +2288,26 @@ pub enum ExtensionWriteError {
         /// Supplied channel count.
         channels: u8,
     },
+    /// A CTA HDMI Audio Data Block maximum stream count is outside 1..=4.
+    InvalidCtaHdmiAudioStreamCount {
+        /// Supplied maximum stream count.
+        count: u8,
+    },
+    /// A CTA HDMI Audio Data Block has more than seven 3D descriptors.
+    InvalidCtaHdmiAudioDescriptorCount {
+        /// Supplied descriptor count.
+        count: usize,
+    },
+    /// A CTA HDMI Audio 3D descriptor channel count is outside 1..=32.
+    InvalidCtaHdmiAudio3dChannels {
+        /// Zero-based descriptor index.
+        index: usize,
+        /// Supplied channel count.
+        channels: u8,
+    },
+    /// A CTA HDMI Audio Data Block must carry a 3D speaker allocation exactly
+    /// when it carries 3D audio descriptors.
+    InvalidCtaHdmiAudioLayout,
     /// A CTA audio descriptor uses the reserved sample-rate bit.
     InvalidCtaAudioSampleRates {
         /// Zero-based descriptor index.
@@ -2568,6 +2590,21 @@ impl std::fmt::Display for ExtensionWriteError {
             Self::InvalidCtaAudioChannels { index, channels } => write!(
                 f,
                 "CTA audio channel count {channels} at index {index} is outside 1..=8"
+            ),
+            Self::InvalidCtaHdmiAudioStreamCount { count } => write!(
+                f,
+                "CTA HDMI Audio max stream count {count} is outside 1..=4"
+            ),
+            Self::InvalidCtaHdmiAudioDescriptorCount { count } => write!(
+                f,
+                "CTA HDMI Audio 3D descriptor count {count} exceeds the 7-descriptor maximum"
+            ),
+            Self::InvalidCtaHdmiAudio3dChannels { index, channels } => write!(
+                f,
+                "CTA HDMI Audio 3D channel count {channels} at index {index} is outside 1..=32"
+            ),
+            Self::InvalidCtaHdmiAudioLayout => f.write_str(
+                "CTA HDMI Audio 3D speaker allocation must be present exactly when 3D descriptors are present",
             ),
             Self::InvalidCtaAudioSampleRates {
                 index,
@@ -6425,6 +6462,43 @@ impl EdidBlock {
         Ok(timings)
     }
 
+    /// Read all CTA-861 Video Format Preference Data Blocks (extended tag `0x0D`).
+    pub fn cta_video_format_preferences(
+        &self,
+    ) -> Result<Vec<CtaVideoFormatPreference>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut preferences = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x0D) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VideoFormatPreference(
+                preference,
+            )) = block.view()?
+            {
+                preferences.push(preference);
+            }
+        }
+        Ok(preferences)
+    }
+
+    /// Read all CTA-861 HDMI Audio Data Blocks (extended tag `0x12`).
+    pub fn cta_hdmi_audio_blocks(&self) -> Result<Vec<CtaHdmiAudio>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut audio_blocks = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x12) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) =
+                block.view()?
+            {
+                audio_blocks.push(audio);
+            }
+        }
+        Ok(audio_blocks)
+    }
+
     /// Read all CTA-861 Vendor-Specific Video Data Blocks (extended tag `0x01`).
     pub fn cta_vendor_specific_video_blocks(
         &self,
@@ -6737,22 +6811,24 @@ mod tests {
         CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
         CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
         CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
-        CtaHdmiForumEeodb, CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaInfoFrameDataBlock,
-        CtaInfoFrameEntry, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
-        CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode,
-        CtaY420Support, DisplayIdAnalogInterfaceType, DisplayIdAspectRatio,
-        DisplayIdBrightnessLuminanceRange, DisplayIdColorCharacteristics, DisplayIdColorPoint,
-        DisplayIdColorPrimaries, DisplayIdColorSpace, DisplayIdContentProtection,
-        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
-        DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
-        DisplayIdDisplayDeviceData, DisplayIdDisplayInterface, DisplayIdDisplayParameters,
-        DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
-        DisplayIdInterfaceFeatures, DisplayIdInterfaceType, DisplayIdOperatingMode,
-        DisplayIdProductIdentification, DisplayIdRotationCapability, DisplayIdScanDirection,
-        DisplayIdSpreadSpectrum, DisplayIdStereo3d, DisplayIdSubpixelLayout,
-        DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics, DisplayIdTransferCurve,
-        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
-        DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
+        CtaHdmiAudio3dLayout, CtaHdmiAudio3dSpeakerAllocation, CtaHdmiForumEeodb,
+        CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaInfoFrameDataBlock, CtaInfoFrameEntry,
+        CtaSpeakerAllocation, CtaVendorSpecificAudioBlock, CtaVendorSpecificBlock,
+        CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoFormatPreference,
+        CtaVideoFormatPreferenceReference, CtaVideoMode, CtaY420Support,
+        DisplayIdAnalogInterfaceType, DisplayIdAspectRatio, DisplayIdBrightnessLuminanceRange,
+        DisplayIdColorCharacteristics, DisplayIdColorPoint, DisplayIdColorPrimaries,
+        DisplayIdColorSpace, DisplayIdContentProtection, DisplayIdCtaVicTimings,
+        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdDefaultOrientation,
+        DisplayIdDetailedTiming, DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData,
+        DisplayIdDisplayInterface, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
+        DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
+        DisplayIdInterfaceType, DisplayIdOperatingMode, DisplayIdProductIdentification,
+        DisplayIdRotationCapability, DisplayIdScanDirection, DisplayIdSpreadSpectrum,
+        DisplayIdStereo3d, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
+        DisplayIdTransferCharacteristics, DisplayIdTransferCurve, DisplayIdTypeXTiming,
+        DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation,
+        ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -11751,6 +11827,387 @@ mod tests {
             .to_data_block()
             .unwrap();
         assert_eq!(encoded.payload, vec![0x05, 0xC2, 0x70]);
+    }
+
+    #[test]
+    fn cta_video_format_preference_classifies_and_roundtrips_svrs() {
+        // Real Philips PHL0000 payload: VIC 97, 93, 95, 16.
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x0D, 0x61, 0x5D, 0x5F, 0x10],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VideoFormatPreference(pref)) =
+            &view
+        else {
+            panic!("expected VideoFormatPreference view");
+        };
+        assert_eq!(
+            pref.references(),
+            vec![
+                CtaVideoFormatPreferenceReference::Vic(97),
+                CtaVideoFormatPreferenceReference::Vic(93),
+                CtaVideoFormatPreferenceReference::Vic(95),
+                CtaVideoFormatPreferenceReference::Vic(16),
+            ]
+        );
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // DTD reference, reserved values, and the upper VIC range.
+        let mixed = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x0D, 0x81, 0x90, 0xC1, 0xFE, 0x00],
+        };
+        let mixed_view = mixed.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VideoFormatPreference(pref)) =
+            &mixed_view
+        else {
+            panic!("expected VideoFormatPreference view");
+        };
+        assert_eq!(
+            pref.references(),
+            vec![
+                CtaVideoFormatPreferenceReference::Dtd(1),
+                CtaVideoFormatPreferenceReference::Dtd(16),
+                CtaVideoFormatPreferenceReference::Vic(193),
+                CtaVideoFormatPreferenceReference::Reserved(0xFE),
+                CtaVideoFormatPreferenceReference::Reserved(0x00),
+            ]
+        );
+        assert_eq!(mixed_view.to_data_block().unwrap(), mixed);
+
+        // Encoder reconstructs from SVRs and rejects an empty SVR list.
+        let created = CtaDataBlockView::Extended(CtaExtendedDataBlockView::VideoFormatPreference(
+            CtaVideoFormatPreference {
+                svrs: vec![0x10, 0x81],
+            },
+        ))
+        .to_data_block()
+        .unwrap();
+        assert_eq!(
+            created,
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x0D, 0x10, 0x81],
+            }
+        );
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VideoFormatPreference(
+                CtaVideoFormatPreference { svrs: vec![] }
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 1,
+                minimum: 2
+            })
+        ));
+        assert!(matches!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x0D],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x0D,
+                length: 1,
+                minimum: 2
+            })
+        ));
+    }
+
+    #[test]
+    fn cta_hdmi_audio_decodes_descriptors_allocation_and_roundtrips() {
+        // Real TCL TCL5655 payload.
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x12, 0x04, 0x02, 0x01, 0x0B, 0x03, 0x01, 0x01, 0x0B, 0x03, 0x01, 0x0F, 0x00, 0x00,
+                0x10,
+            ],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) = &view else {
+            panic!("expected HdmiAudio view");
+        };
+        assert_eq!(audio.max_streams, 1);
+        assert!(audio.ms_non_mixed);
+        assert_eq!(
+            audio.descriptors_3d,
+            vec![
+                CtaAudioDescriptor {
+                    format: 1,
+                    channels: 12,
+                    sample_rates: 0x03,
+                    format_specific: 0x01,
+                },
+                CtaAudioDescriptor {
+                    format: 1,
+                    channels: 12,
+                    sample_rates: 0x03,
+                    format_specific: 0x01,
+                },
+            ]
+        );
+        assert_eq!(
+            audio.speaker_allocation_3d,
+            Some(CtaHdmiAudio3dSpeakerAllocation {
+                speakers: CtaSpeakerAllocation {
+                    raw_mask: [0x0F, 0x00, 0x00]
+                },
+                layout: CtaHdmiAudio3dLayout::Layout10_2,
+            })
+        );
+        assert_eq!(audio.descriptors_3d[0].lpcm_sample_size_bits(), &[16]);
+        assert!(audio.descriptors_3d[0].supports_sample_rate(32));
+        assert!(audio.descriptors_3d[0].supports_sample_rate(44));
+        assert!(!audio.descriptors_3d[0].supports_sample_rate(48));
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // Edit stream flags, channel counts, and layout; reserved bits survive.
+        let mut edited = audio.clone();
+        edited.max_streams = 3;
+        edited.ms_non_mixed = false;
+        edited.descriptors_3d[0].channels = 16;
+        edited.descriptors_3d[1].channels = 16;
+        edited.speaker_allocation_3d.as_mut().unwrap().layout = CtaHdmiAudio3dLayout::Layout22_2;
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(edited))
+            .to_data_block()
+            .unwrap();
+        assert_eq!(
+            encoded.payload,
+            vec![
+                0x12, 0x02, 0x02, 0x01, 0x0F, 0x03, 0x01, 0x01, 0x0F, 0x03, 0x01, 0x0F, 0x00, 0x00,
+                0x20,
+            ]
+        );
+
+        // Reserved bits in the flags, count, descriptor, and allocation bytes survive.
+        let reserved = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x12, 0xFC, 0xFA, 0xF1, 0xEB, 0x83, 0x41, 0xF1, 0x0B, 0x03, 0x01, 0x0F, 0x00, 0x00,
+                0x3F,
+            ],
+        };
+        let reserved_view = reserved.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) = &reserved_view
+        else {
+            panic!("expected HdmiAudio view");
+        };
+        assert_eq!(audio.max_streams, 1);
+        assert!(audio.ms_non_mixed);
+        assert_eq!(audio.descriptors_3d.len(), 2);
+        assert_eq!(audio.descriptors_3d[0].format, 1);
+        assert_eq!(audio.descriptors_3d[0].channels, 12);
+        assert_eq!(audio.descriptors_3d[0].sample_rates, 0x03);
+        assert_eq!(
+            audio.speaker_allocation_3d.unwrap().layout,
+            CtaHdmiAudio3dLayout::Layout30_2
+        );
+        assert_eq!(reserved_view.to_data_block().unwrap(), reserved);
+
+        // No descriptors means no speaker allocation; extra trailing bytes survive.
+        let no_descriptors = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x12, 0x00, 0x00, 0xAA, 0xBB],
+        };
+        let no_descriptors_view = no_descriptors.view().unwrap();
+        assert_eq!(no_descriptors_view.to_data_block().unwrap(), no_descriptors);
+
+        // Truncated blocks.
+        assert!(matches!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x12, 0x04],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x12,
+                length: 2,
+                minimum: 3
+            })
+        ));
+        assert!(matches!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x12, 0x04, 0x02, 0x01, 0x0B, 0x03, 0x01],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x12,
+                length: 7,
+                minimum: 15
+            })
+        ));
+        assert!(matches!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x12, 0x04, 0x01, 0x01, 0x0B, 0x03, 0x01, 0x0F, 0x00, 0x00],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x12,
+                length: 10,
+                minimum: 11
+            })
+        ));
+    }
+
+    #[test]
+    fn cta_hdmi_audio_encoder_rejects_invalid_fields_and_layouts() {
+        let base = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x12, 0x04, 0x02, 0x01, 0x0B, 0x03, 0x01, 0x01, 0x0B, 0x03, 0x01, 0x0F, 0x00, 0x00,
+                0x10,
+            ],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) =
+            base.view().unwrap()
+        else {
+            panic!("expected HdmiAudio view");
+        };
+
+        let mut invalid = audio.clone();
+        invalid.max_streams = 0;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaHdmiAudioStreamCount { count: 0 })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.max_streams = 5;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaHdmiAudioStreamCount { count: 5 })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.descriptors_3d.resize(
+            8,
+            CtaAudioDescriptor {
+                format: 1,
+                channels: 2,
+                sample_rates: 1,
+                format_specific: 0,
+            },
+        );
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaHdmiAudioDescriptorCount { count: 8 })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.descriptors_3d[0].format = 0;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaAudioFormat {
+                index: 0,
+                format: 0
+            })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.descriptors_3d[0].format = 16;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaAudioFormat {
+                index: 0,
+                format: 16
+            })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.descriptors_3d[0].channels = 0;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaHdmiAudio3dChannels {
+                index: 0,
+                channels: 0
+            })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.descriptors_3d[0].channels = 33;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaHdmiAudio3dChannels {
+                index: 0,
+                channels: 33
+            })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.descriptors_3d[0].sample_rates = 0x80;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaAudioSampleRates {
+                index: 0,
+                sample_rates: 0x80
+            })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.speaker_allocation_3d.as_mut().unwrap().layout =
+            CtaHdmiAudio3dLayout::Reserved(0x10);
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "hdmi_audio_3d_layout",
+                value: 0x10,
+                maximum: 0x0F
+            })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.speaker_allocation_3d = None;
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaHdmiAudioLayout)
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.descriptors_3d.clear();
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaHdmiAudioLayout)
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.raw = vec![0x11, 0x04, 0x00];
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+                expected_tag: 0x12,
+                actual_tag: Some(0x11),
+                ..
+            })
+        ));
+
+        let mut invalid = audio.clone();
+        invalid.raw = vec![0x12, 0x04];
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(invalid))
+                .to_data_block(),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 2,
+                minimum: 3
+            })
+        ));
     }
 
     #[test]
