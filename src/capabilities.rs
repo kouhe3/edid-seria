@@ -7,7 +7,7 @@
 
 use crate::edid::Edid;
 use crate::extensions::{
-    CtaAudioDescriptor, DisplayIdEnumeratedTiming, DisplayIdFormulaTiming,
+    CtaAudioDescriptor, DisplayIdDataBlockView, DisplayIdEnumeratedTiming, DisplayIdFormulaTiming,
     DisplayIdInterfaceFeatures, DisplayIdType2Timing, DisplayIdType3Timing, DisplayIdType5Timing,
     DisplayIdType6Timing, DisplayIdTypeXTiming,
 };
@@ -204,8 +204,8 @@ fn collect_cta_extension(
             });
         }
     }
-    if let Ok(blocks) = block.cta_data_blocks() {
-        for data_block in blocks {
+    if let Ok(scan) = block.cta_scan() {
+        for data_block in scan.blocks() {
             if let Ok(view) = data_block.view() {
                 use crate::extensions::CtaDataBlockView;
                 use crate::extensions::CtaExtendedDataBlockView;
@@ -278,129 +278,132 @@ fn collect_display_id_extension(
     source: CapabilitySource,
     caps: &mut DisplayCapabilities,
 ) {
-    if let Ok(timings) = block.display_id_detailed_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::DisplayIdDetailed(timing),
-            });
-        }
-    }
-    if let Ok(timings) = block.display_id_formula_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::Formula(timing),
-            });
-        }
-    }
-    if let Ok(timings) = block.display_id_enumerated_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::Enumerated(timing),
-            });
-        }
-    }
-    if let Ok(bitmaps) = block.display_id_vesa_dmt_timings() {
-        for bitmap in bitmaps {
-            for code in bitmap.ids() {
-                caps.timings.push(TimingSource {
+    let Ok(scan) = block.display_id_scan() else {
+        return;
+    };
+    for data_block in scan.blocks() {
+        let Ok(view) = data_block.view() else {
+            continue;
+        };
+        match view {
+            DisplayIdDataBlockView::DetailedTiming { timings } => {
+                for timing in timings {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::DisplayIdDetailed(timing),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::FormulaTiming { timings } => {
+                for timing in timings {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::Formula(timing),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::EnumeratedTiming {
+                code_type, codes, ..
+            } => {
+                for code in codes {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::Enumerated(DisplayIdEnumeratedTiming {
+                            code_type,
+                            code,
+                        }),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::VesaDmtTimings { timings } => {
+                for code in timings.ids() {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::Enumerated(DisplayIdEnumeratedTiming {
+                            code_type: 0,
+                            code: u16::from(code),
+                        }),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::CtaVicTimings { timings } => {
+                for code in timings.vics() {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::Enumerated(DisplayIdEnumeratedTiming {
+                            code_type: 1,
+                            code: u16::from(code),
+                        }),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::Type2Timing { timings } => {
+                for timing in timings {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::DisplayIdType2(timing),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::Type3Timing { timings } => {
+                for timing in timings {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::DisplayIdType3(timing),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::Type5Timing { timings } => {
+                for timing in timings {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::DisplayIdType5(timing),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::Type6Timing { timings } => {
+                for timing in timings {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::DisplayIdType6(timing),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::TypeXTiming { timings } => {
+                for timing in timings {
+                    caps.timings.push(TimingSource {
+                        source,
+                        timing: DisplayTiming::TypeX(timing),
+                    });
+                }
+            }
+            DisplayIdDataBlockView::DynamicVideoTimingRange { range } => {
+                caps.vrr_ranges.push(VrrRange {
                     source,
-                    timing: DisplayTiming::Enumerated(DisplayIdEnumeratedTiming {
-                        code_type: 0,
-                        code: u16::from(code),
-                    }),
+                    min_hz: u16::from(range.min_vfreq_hz),
+                    max_hz: range.max_vfreq_hz,
                 });
             }
-        }
-    }
-    if let Ok(bitmaps) = block.display_id_cta_vic_timings() {
-        for bitmap in bitmaps {
-            for code in bitmap.vics() {
-                caps.timings.push(TimingSource {
+            DisplayIdDataBlockView::VideoTimingRange1x { range } => {
+                caps.vrr_ranges.push(VrrRange {
                     source,
-                    timing: DisplayTiming::Enumerated(DisplayIdEnumeratedTiming {
-                        code_type: 1,
-                        code: u16::from(code),
-                    }),
+                    min_hz: u16::from(range.min_vfreq_hz),
+                    max_hz: u16::from(range.max_vfreq_hz),
                 });
             }
-        }
-    }
-    if let Ok(timings) = block.display_id_type2_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::DisplayIdType2(timing),
-            });
-        }
-    }
-    if let Ok(timings) = block.display_id_type3_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::DisplayIdType3(timing),
-            });
-        }
-    }
-    if let Ok(timings) = block.display_id_type5_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::DisplayIdType5(timing),
-            });
-        }
-    }
-    if let Ok(timings) = block.display_id_type6_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::DisplayIdType6(timing),
-            });
-        }
-    }
-    if let Ok(timings) = block.display_id_type_x_timings() {
-        for timing in timings {
-            caps.timings.push(TimingSource {
-                source,
-                timing: DisplayTiming::TypeX(timing),
-            });
-        }
-    }
-    if let Ok(ranges) = block.display_id_dynamic_video_timing_ranges() {
-        for range in ranges {
-            caps.vrr_ranges.push(VrrRange {
-                source,
-                min_hz: u16::from(range.min_vfreq_hz),
-                max_hz: range.max_vfreq_hz,
-            });
-        }
-    }
-    if let Ok(ranges) = block.display_id_video_timing_range_limits() {
-        for range in ranges {
-            caps.vrr_ranges.push(VrrRange {
-                source,
-                min_hz: u16::from(range.min_vfreq_hz),
-                max_hz: u16::from(range.max_vfreq_hz),
-            });
-        }
-    }
-    if let Ok(descriptors) = block.display_id_adaptive_sync_descriptors() {
-        for descriptor in descriptors {
-            caps.vrr_ranges.push(VrrRange {
-                source,
-                min_hz: u16::from(descriptor.min_refresh_hz),
-                max_hz: descriptor.max_refresh_hz,
-            });
-        }
-    }
-    if let Ok(features) = block.display_id_interface_features() {
-        for feature in features {
-            caps.interfaces.push(InterfaceSource {
-                source,
-                features: feature,
-            });
+            DisplayIdDataBlockView::AdaptiveSync { descriptors } => {
+                for descriptor in descriptors {
+                    caps.vrr_ranges.push(VrrRange {
+                        source,
+                        min_hz: u16::from(descriptor.min_refresh_hz),
+                        max_hz: descriptor.max_refresh_hz,
+                    });
+                }
+            }
+            DisplayIdDataBlockView::InterfaceFeatures { features } => {
+                caps.interfaces.push(InterfaceSource { source, features });
+            }
+            _ => {}
         }
     }
 }

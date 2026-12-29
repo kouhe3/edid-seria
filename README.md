@@ -21,6 +21,12 @@ CRU-style display override tools.
  - **Strict parsing** — validated complete EDID sequences with base-header,
    checksum, version, extension-count (including the HDMI Forum EDID Extension
    Override Data Block), and structured error reporting.
+ - **Typed extension scans** — `EdidBlock::display_id_scan()` and
+   `EdidBlock::cta_scan()` parse an extension's data-block list once;
+   `blocks()` returns the parsed raw blocks and `views(kind)` decodes typed
+   views on demand for a `DisplayIdDataBlockKind` / `CtaDataBlockKind`. Each
+   kind owns its raw tag set (including 1.x/2.x aliases), so malformed blocks
+   of other kinds do not poison a query.
 - **Metadata and descriptors** — typed base-block identity, video-input
    definition (digital bit depth/interface, analog signal level and sync),
    feature-support flags (DPMS, display type or YCbCr formats, sRGB, preferred

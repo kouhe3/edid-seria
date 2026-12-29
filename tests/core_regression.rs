@@ -1,4 +1,14 @@
-use edid_seria::{EDID_BLOCK_SIZE, Edid, EdidBlock, all_presets, dtd_fits};
+use edid_seria::{
+    DisplayIdDataBlockKind, DisplayIdDataBlockView, EDID_BLOCK_SIZE, Edid, EdidBlock,
+    ExtensionError, all_presets, dtd_fits,
+};
+
+fn display_id_views(
+    block: &EdidBlock,
+    kind: DisplayIdDataBlockKind,
+) -> Result<Vec<DisplayIdDataBlockView>, ExtensionError> {
+    block.display_id_scan()?.views(kind)
+}
 
 #[test]
 fn preset_dtds_roundtrip_through_strict_writer() {
@@ -1099,21 +1109,24 @@ fn displayid_typed_encoder_roundtrips_view_and_bytes() {
     let range_edid_block =
         EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&range_data_block))
             .unwrap();
-    let ranges = range_edid_block
-        .display_id_dynamic_video_timing_ranges()
-        .unwrap();
-    assert_eq!(ranges.len(), 1);
-    assert_eq!(ranges[0].min_pixel_clock_khz, 100_000);
-    assert_eq!(ranges[0].max_pixel_clock_khz, 600_000);
-    assert_eq!(ranges[0].min_vfreq_hz, 48);
-    assert_eq!(ranges[0].max_vfreq_hz, 165);
-    assert!(ranges[0].seamless_dynamic_video_timing);
-    assert_eq!(
-        range_edid_block
-            .display_id_detailed_timings()
+    let range_views = display_id_views(
+        &range_edid_block,
+        DisplayIdDataBlockKind::DynamicVideoTimingRange,
+    )
+    .unwrap();
+    assert_eq!(range_views.len(), 1);
+    let DisplayIdDataBlockView::DynamicVideoTimingRange { range } = &range_views[0] else {
+        panic!("expected DynamicVideoTimingRange view");
+    };
+    assert_eq!(range.min_pixel_clock_khz, 100_000);
+    assert_eq!(range.max_pixel_clock_khz, 600_000);
+    assert_eq!(range.min_vfreq_hz, 48);
+    assert_eq!(range.max_vfreq_hz, 165);
+    assert!(range.seamless_dynamic_video_timing);
+    assert!(
+        display_id_views(&range_edid_block, DisplayIdDataBlockKind::DetailedTiming)
             .unwrap()
-            .len(),
-        0
+            .is_empty()
     );
 
     // Test DisplayIdInterfaceFeatures round-trip through encoder and EdidBlock
@@ -1142,7 +1155,11 @@ fn displayid_typed_encoder_roundtrips_view_and_bytes() {
         std::slice::from_ref(&features_data_block),
     )
     .unwrap();
-    let parsed_features = features_edid_block.display_id_interface_features().unwrap();
+    let parsed_features = display_id_views(
+        &features_edid_block,
+        DisplayIdDataBlockKind::InterfaceFeatures,
+    )
+    .unwrap();
     assert_eq!(parsed_features.len(), 1);
 }
 
@@ -1369,7 +1386,7 @@ fn display_id_type_v_short_timing_roundtrips() {
 }
 
 #[test]
-fn malformed_displayid_block_does_not_poison_other_typed_accessors() {
+fn malformed_displayid_block_does_not_poison_other_kind_queries() {
     use edid_seria::{
         DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdStereo3d, DisplayIdType2Timing,
         DisplayIdType5Timing, EdidBlock, ExtensionError,
@@ -1402,17 +1419,25 @@ fn malformed_displayid_block_does_not_poison_other_typed_accessors() {
     let block = EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[type2_block, malformed_type5])
         .unwrap();
 
-    // A malformed Type V block only breaks its own accessor.
-    assert_eq!(block.display_id_type2_timings().unwrap().len(), 1);
-    assert!(block.display_id_detailed_timings().unwrap().is_empty());
+    // A malformed Type V block only breaks its own kind query.
+    assert_eq!(
+        display_id_views(&block, DisplayIdDataBlockKind::Type2Timing)
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(
-        block
-            .display_id_dynamic_video_timing_ranges()
+        display_id_views(&block, DisplayIdDataBlockKind::DetailedTiming)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        display_id_views(&block, DisplayIdDataBlockKind::DynamicVideoTimingRange)
             .unwrap()
             .is_empty()
     );
     assert!(matches!(
-        block.display_id_type5_timings(),
+        display_id_views(&block, DisplayIdDataBlockKind::Type5Timing),
         Err(ExtensionError::InvalidDisplayIdDataBlockLength {
             tag: 0x11,
             length: 8,
@@ -1444,8 +1469,13 @@ fn malformed_displayid_block_does_not_poison_other_typed_accessors() {
     };
     let block = EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[type5_block, malformed_type2])
         .unwrap();
-    assert_eq!(block.display_id_type5_timings().unwrap().len(), 1);
-    assert!(block.display_id_type2_timings().is_err());
+    assert_eq!(
+        display_id_views(&block, DisplayIdDataBlockKind::Type5Timing)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(display_id_views(&block, DisplayIdDataBlockKind::Type2Timing).is_err());
 }
 
 #[test]
@@ -1521,7 +1551,12 @@ fn display_id_type_vi_detailed_timing_roundtrips_variable_entries() {
         }],
     )
     .unwrap();
-    assert_eq!(edid_block.display_id_type6_timings().unwrap().len(), 2);
+    let type6_views = display_id_views(&edid_block, DisplayIdDataBlockKind::Type6Timing).unwrap();
+    assert_eq!(type6_views.len(), 1);
+    let DisplayIdDataBlockView::Type6Timing { timings } = &type6_views[0] else {
+        panic!("expected Type6Timing view");
+    };
+    assert_eq!(timings.len(), 2);
 
     // A 17-byte entry truncated to 15 bytes is a structured error, not a panic.
     let truncated = DisplayIdDataBlock {
@@ -2311,4 +2346,160 @@ fn high_level_extended_serialization_preserves_existing_extensions_e2e() {
     // New DisplayID extension block must follow
     let did_ext = &edid.extensions[1];
     assert_eq!(did_ext.extension_kind().display_id_version(), Some(0x20));
+}
+
+#[test]
+fn display_id_scan_preserves_order_aliases_and_isolates_malformed_blocks() {
+    use edid_seria::{DisplayIdDataBlock, EdidBlock, ExtensionError};
+
+    let vendor_2x = DisplayIdDataBlock {
+        tag: 0x7E,
+        revision: 0,
+        payload: vec![0x00, 0x10, 0xFA, 0x01],
+    };
+    let malformed_type5 = DisplayIdDataBlock {
+        tag: 0x11,
+        revision: 0,
+        payload: vec![0; 8],
+    };
+    let vendor_1x = DisplayIdDataBlock {
+        tag: 0x7F,
+        revision: 0,
+        payload: vec![0x3A, 0x02, 0x92],
+    };
+    let block = EdidBlock::from_display_id_data_blocks(
+        0x20,
+        2,
+        0,
+        &[
+            vendor_2x.clone(),
+            malformed_type5.clone(),
+            vendor_1x.clone(),
+        ],
+    )
+    .unwrap();
+
+    let scan = block.display_id_scan().unwrap();
+    assert_eq!(scan.blocks().len(), 3);
+    assert_eq!(scan.blocks()[0], vendor_2x);
+    assert_eq!(scan.blocks()[1], malformed_type5);
+    assert_eq!(scan.blocks()[2], vendor_1x);
+
+    // Both 1.x/2.x alias tags match the same kind, in source order.
+    let views = scan.views(DisplayIdDataBlockKind::VendorSpecific).unwrap();
+    assert_eq!(views.len(), 2);
+    let DisplayIdDataBlockView::VendorSpecific { vendor: first } = &views[0] else {
+        panic!("expected VendorSpecific view");
+    };
+    let DisplayIdDataBlockView::VendorSpecific { vendor: second } = &views[1] else {
+        panic!("expected VendorSpecific view");
+    };
+    assert_eq!(first.oui, [0x00, 0x10, 0xFA]);
+    assert_eq!(first.payload, vec![0x01]);
+    assert_eq!(second.oui, [0x3A, 0x02, 0x92]);
+    assert!(second.payload.is_empty());
+
+    // A malformed non-matching block is not decoded by other kind queries.
+    assert!(
+        scan.views(DisplayIdDataBlockKind::Type2Timing)
+            .unwrap()
+            .is_empty()
+    );
+    // Querying the malformed block's own kind returns its decode error.
+    assert!(matches!(
+        scan.views(DisplayIdDataBlockKind::Type5Timing),
+        Err(ExtensionError::InvalidDisplayIdDataBlockLength { tag: 0x11, .. })
+    ));
+
+    let mut plain = EdidBlock::new_default();
+    plain.raw[0] = 0x00;
+    assert!(matches!(
+        plain.display_id_scan(),
+        Err(ExtensionError::NotDisplayId)
+    ));
+}
+
+#[test]
+fn cta_scan_preserves_order_isolates_malformed_kinds_and_constructs() {
+    use edid_seria::{
+        CtaDataBlock, CtaDataBlockKind, CtaDataBlockView, CtaExtendedDataBlockView, EdidBlock,
+        ExtensionError,
+    };
+
+    let video_a = CtaDataBlock {
+        tag: 2,
+        payload: vec![16],
+    };
+    let malformed_vfp = CtaDataBlock {
+        tag: 7,
+        payload: vec![0x0D],
+    };
+    let video_b = CtaDataBlock {
+        tag: 2,
+        payload: vec![0x80 | 32],
+    };
+    let adaptive = CtaDataBlock {
+        tag: 7,
+        payload: vec![0x1A, 0x01, 48, 144],
+    };
+    let block = EdidBlock::from_cta_data_blocks(
+        3,
+        &[
+            video_a.clone(),
+            malformed_vfp.clone(),
+            video_b.clone(),
+            adaptive,
+        ],
+    )
+    .unwrap();
+
+    let scan = block.cta_scan().unwrap();
+    assert_eq!(scan.blocks().len(), 4);
+    assert_eq!(scan.blocks()[0], video_a);
+    assert_eq!(scan.blocks()[1], malformed_vfp);
+    assert_eq!(scan.blocks()[2], video_b);
+
+    // Source order and duplicate-kind blocks are preserved.
+    let videos = scan.views(CtaDataBlockKind::Video).unwrap();
+    assert_eq!(videos.len(), 2);
+    let CtaDataBlockView::Video { modes: first } = &videos[0] else {
+        panic!("expected Video view");
+    };
+    let CtaDataBlockView::Video { modes: second } = &videos[1] else {
+        panic!("expected Video view");
+    };
+    assert_eq!(first[0].vic, 16);
+    assert!(!first[0].native);
+    assert_eq!(second[0].vic, 32);
+    assert!(second[0].native);
+
+    // A malformed extended block only breaks its own kind query.
+    assert!(matches!(
+        scan.views(CtaDataBlockKind::VideoFormatPreference),
+        Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: 0x0D,
+            ..
+        })
+    ));
+    let adaptive_views = scan.views(CtaDataBlockKind::AdaptiveSync).unwrap();
+    assert_eq!(adaptive_views.len(), 1);
+    let CtaDataBlockView::Extended(CtaExtendedDataBlockView::AdaptiveSync(sync)) =
+        &adaptive_views[0]
+    else {
+        panic!("expected AdaptiveSync view");
+    };
+    assert_eq!((sync.min_refresh_hz, sync.max_refresh_hz), (48, 144));
+
+    let mut plain = EdidBlock::new_default();
+    plain.raw[0] = 0x00;
+    assert!(matches!(plain.cta_scan(), Err(ExtensionError::NotCta861)));
+    let mut truncated = EdidBlock::new_default();
+    truncated.raw[0] = 0x02;
+    truncated.raw[2] = 6;
+    truncated.raw[4] = (1 << 5) | 3;
+    truncated.update_checksum();
+    assert!(matches!(
+        truncated.cta_scan(),
+        Err(ExtensionError::TruncatedDataBlock { .. })
+    ));
 }

@@ -6,57 +6,55 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- Typed extension scan seams: `EdidBlock::display_id_scan()` and
+  `EdidBlock::cta_scan()` parse an extension's data-block list once into
+  `DisplayIdDataBlockScan` / `CtaDataBlockScan`; `blocks()` exposes the parsed
+  raw blocks and `views(kind)` decodes typed views on demand for a
+  `DisplayIdDataBlockKind` / `CtaDataBlockKind`. Each kind owns its raw tag set
+  (including 1.x/2.x aliases), so malformed blocks of other kinds do not
+  poison a query, and source order and duplicates are preserved.
 - CTA-861 VESA Display Device Data Block typed view (extended tag `0x02`):
   `CtaVesaDisplayDevice` with interface type/version, content protection,
   clock limits, native pixel format, orientation/rotation/scan flags,
   sub-pixel layout, pixel pitch, dithering/audio/delay/frame-rate fields,
   primary color depth, up to three additional primary chromaticities, response
-  time, overscan, the `cta_vesa_display_device_blocks` accessor, and a typed
-  encoder.
+  time, overscan, and a typed encoder.
 - CTA-861 Native Video Resolution Data Block typed view (extended tag `0x08`):
   `CtaNativeVideoResolution` with the Short Video Reference classifier,
-  optional image-size fields in millimetres or 0.1 mm units, the
-  `cta_native_video_resolutions` accessor, and an encoder preserving reserved
-  flags and trailing bytes.
+  optional image-size fields in millimetres or 0.1 mm units, and an encoder
+  preserving reserved flags and trailing bytes.
 - DisplayID Type VIII VTDB support inside CTA-861 extensions (extended tag
   `0x23`): `CtaVtdbType8` decodes one- and two-byte DMT/CTA VIC/HDMI VIC
-  timing codes, YCbCr 4:2:0 support, the `cta_vtdb_type8_blocks` accessor, and
-  a typed encoder.
+  timing codes, YCbCr 4:2:0 support, and a typed encoder.
 - HDMI Forum Source-Based Tone Mapping Data Block typed view (extended tag
   `0x7A`): `CtaHdmiForumSbtm` with version, General RDM support, optional
   D-RDM fields (HGIG D-RDM selection, MaxRGB, explicit/BT.709/ST 2113/BT.2020
   gamut, optional chromaticities and brightness tone-mapping points), helper
-  conversions to cd/m², the `cta_hdmi_forum_sbtm_blocks` accessor, and a typed
-  encoder.
+  conversions to cd/m², and a typed encoder.
 - CTA-861 Room Configuration Data Block typed view (extended tag `0x13`):
   `CtaRoomConfiguration` with flags, speaker presence mask, optional maximum
-  coordinates, optional signed fixed-point display position, the
-  `cta_room_configurations` accessor, and an encoder preserving trailing bytes.
+  coordinates, optional signed fixed-point display position, and an encoder
+  preserving trailing bytes.
 - CTA-861 Speaker Location Data Block typed view (extended tag `0x14`):
   `CtaSpeakerLocationDataBlock` with `CtaSpeakerLocation` descriptors and
-  optional `CtaSpeakerCoordinates`, the `cta_speaker_location_blocks`
-  accessor, and a typed encoder.
+  optional `CtaSpeakerCoordinates`, and a typed encoder.
 - DisplayID Product Serial Number (`0x0A`) and General Purpose ASCII String
   (`0x0B`) Data Blocks: `DisplayIdStringBlock` preserves raw string bytes with
-  UTF-8/lossy helpers, typed views and encoders, and
-  `display_id_product_serial_numbers` / `display_id_general_purpose_strings`
-  accessors.
+  UTF-8/lossy helpers, and typed views and encoders.
 - DisplayID Stereo Display Interface Data Blocks (`0x10` in 1.x, `0x27` in
   2.x): `DisplayIdStereoInterface` decodes the timing scope, field-sequential,
   side-by-side, pixel-interleaved, dual-interface, multi-view, stacked-frame,
   proprietary, and reserved stereo methods, plus listed timing-code groups
-  (`DisplayIdStereoTimingCodeGroup`), with a typed encoder and
-  `display_id_stereo_interfaces` accessor.
+  (`DisplayIdStereoTimingCodeGroup`), with a typed encoder.
 - CTA-861 Video Format Preference Data Block typed view (extended tag `0x0D`):
   `CtaVideoFormatPreference` with the Short Video Reference list, a
   `CtaVideoFormatPreferenceReference` classifier for VIC/DTD/reserved SVRs,
-  the `cta_video_format_preferences` accessor, and a verbatim encoder.
+  and a verbatim encoder.
 - CTA-861 HDMI Audio Data Block typed view (extended tag `0x12`):
   `CtaHdmiAudio` with maximum stream count, MS NonMixed, 3D audio descriptors
   (up to 32 channels), the optional 3D speaker allocation and channel layout
-  (`CtaHdmiAudio3dSpeakerAllocation` / `CtaHdmiAudio3dLayout`), the
-  `cta_hdmi_audio_blocks` accessor, and an encoder preserving reserved bits
-  and trailing bytes.
+  (`CtaHdmiAudio3dSpeakerAllocation` / `CtaHdmiAudio3dLayout`), and an encoder
+  preserving reserved bits and trailing bytes.
 - Real-hardware fixtures for a Video Format Preference Data Block (Philips
   PHL0000) and an HDMI Audio Data Block (TCL TCL5655).
 - CTA-861 InfoFrame Data Block typed view (extended tag `0x20`):
@@ -72,9 +70,8 @@ All notable changes to `edid-seria` are documented here.
 - CTA-861 Vendor-Specific Audio Data Blocks (extended tag `0x11`):
   `CtaVendorSpecificAudioBlock` with a verbatim OUI/payload fallback, typed
   Dolby Audio VSADB fields (version, headphone/height/surround/center zone
-  flags, Dolby MAT 48 kHz-only flag), the
-  `cta_vendor_specific_audio_blocks` accessor, and typed encoders that
-  preserve reserved bits and trailing vendor bytes.
+  flags, Dolby MAT 48 kHz-only flag), and typed encoders that preserve
+  reserved bits and trailing vendor bytes.
 - HDMI Forum EDID Extension Override Data Block typed view (extended tag
   `0x78`): `CtaHdmiForumEeodb` with the extension-count override and raw
   payload, plus an encoder that preserves trailing bytes.
@@ -82,21 +79,19 @@ All notable changes to `edid-seria` are documented here.
   existing Mi XMI27B4 fixture now asserts its typed EEODB view.
 - DisplayID Brightness Luminance Range Data Blocks (tag `0x2E`):
   `DisplayIdBrightnessLuminanceRange` with the three IEEE 754 binary16
-  luminance fields, cd/m² conversion helpers, the
-  `display_id_brightness_luminance_ranges` accessor, and a typed encoder.
+  luminance fields, cd/m² conversion helpers, and a typed encoder.
   The Samsung SDC4206 fixture now asserts its `0x2E` block.
 - DisplayID Color Characteristics Data Blocks (tag `0x02`):
   `DisplayIdColorCharacteristics` with the CIE 1931/1976 flag, associated
   transfer-characteristics identifier, temporal/spatial flag, standard color
-  space or explicit 12-bit primary coordinates, and white points; the
-  `display_id_color_characteristics` accessor and a typed encoder that
-  preserves trailing payload bytes. The ASUS AUS25B5 fixture now asserts its
-  `0x02` block.
+  space or explicit 12-bit primary coordinates, and white points; and a typed
+  encoder that preserves trailing payload bytes. The ASUS AUS25B5 fixture now
+  asserts its `0x02` block.
 - CTA-861 Vendor-Specific Video Data Blocks (extended tag `0x01`):
   `CtaVendorSpecificVideoBlock` with a verbatim OUI/payload fallback, typed
   Dolby Vision VSVDB versions 0-2 (HDR flags, primaries, PQ/luminance ranges,
-  DM version) and HDR10+ VSVDB fields, the `cta_vendor_specific_video_blocks`
-  accessor, and typed encoders that preserve trailing vendor bytes.
+  DM version) and HDR10+ VSVDB fields, and typed encoders that preserve
+  trailing vendor bytes.
 - Real-hardware fixtures for Dolby Vision VSVDB versions 0, 1, and 2
   (Vizio VIZ1018, Goldstar GSM0001, Dell DELA246); the existing Samsung
   SAME035 fixture now asserts its HDR10+ VSVDB fields.
@@ -110,6 +105,19 @@ All notable changes to `edid-seria` are documented here.
 - CTA Colorimetry byte 2 no longer loses its upper flags: `md_flags` now
   keeps the full byte (Default/sRGB/ICtCp/ST2113RGB and reserved bits), with
   `supports_*` helpers, so typed round-trips match real hardware blocks.
+
+### Changed
+
+- `Edid::display_capabilities()` now scans each DisplayID and CTA extension
+  once through the typed scan seam instead of re-parsing the block list for
+  each per-block accessor.
+
+### Removed
+
+- Removed the 39 `EdidBlock::display_id_*` / `EdidBlock::cta_*` per-block
+  collection accessors (breaking): use `display_id_scan()` / `cta_scan()` with
+  `views(kind)` and a `DisplayIdDataBlockKind` / `CtaDataBlockKind` instead.
+  Raw `display_id_data_blocks()` / `cta_data_blocks()` remain available.
 
 ## [0.7.0] - 2026-12-29
 

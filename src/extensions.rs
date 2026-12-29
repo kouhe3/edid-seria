@@ -6,12 +6,12 @@ mod cta;
 
 pub use cta::{
     CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
-    CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
-    CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2,
-    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiAudio, CtaHdmiAudio3dLayout,
-    CtaHdmiAudio3dSpeakerAllocation, CtaHdmiForumEeodb, CtaHdmiForumSbtm,
-    CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry, CtaHeader,
-    CtaInfoFrameDataBlock, CtaInfoFrameEntry, CtaNativeVideoResolution,
+    CtaDataBlockKind, CtaDataBlockScan, CtaDataBlockView, CtaDolbyAudio,
+    CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor, CtaDolbyVisionInterface, CtaDolbyVisionV0,
+    CtaDolbyVisionV1, CtaDolbyVisionV2, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
+    CtaHdmiAudio, CtaHdmiAudio3dLayout, CtaHdmiAudio3dSpeakerAllocation, CtaHdmiForumEeodb,
+    CtaHdmiForumSbtm, CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry,
+    CtaHeader, CtaInfoFrameDataBlock, CtaInfoFrameEntry, CtaNativeVideoResolution,
     CtaNativeVideoResolutionImageSize, CtaRoomConfiguration, CtaSbtmBrightness,
     CtaSbtmChromaticities, CtaSbtmChromaticityPoint, CtaSbtmDrdm, CtaSbtmGamut, CtaSbtmGrdmSupport,
     CtaSbtmHgigDrdm, CtaSbtmTonePoint, CtaSpeakerAllocation, CtaSpeakerCoordinates,
@@ -2425,6 +2425,111 @@ pub enum DisplayIdDataBlockView {
     },
 }
 
+/// Kind of a DisplayID data block that has a typed view.
+///
+/// A kind names a block category and owns its raw tag set, including 1.x/2.x
+/// tag aliases. Callers select a kind without knowing raw tag codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DisplayIdDataBlockKind {
+    /// DisplayID 1.x or 2.x Product Identification Data Block (tags `0x00` / `0x20`).
+    ProductIdentification,
+    /// DisplayID 2.0 Display Parameters Data Block (tag `0x21`).
+    DisplayParameters,
+    /// DisplayID 1.x Display Parameters Data Block (tag `0x01`).
+    DisplayParameters1x,
+    /// Color Characteristics Data Block (tag `0x02`).
+    ColorCharacteristics,
+    /// Product Serial Number Data Block (tag `0x0A`).
+    ProductSerialNumber,
+    /// General Purpose ASCII String Data Block (tag `0x0B`).
+    GeneralPurposeAsciiString,
+    /// Stereo Display Interface Data Block (tags `0x10` / `0x27`).
+    StereoInterface,
+    /// Type I or Type VII Detailed Timing Data Block (tags `0x03` / `0x22`).
+    DetailedTiming,
+    /// Interface Features Data Block (tag `0x26`).
+    InterfaceFeatures,
+    /// DisplayID 2.0 Dynamic Video Timing Range Limits Data Block (tag `0x25`).
+    DynamicVideoTimingRange,
+    /// DisplayID 1.x Video Timing Range Limits Data Block (tag `0x09`).
+    VideoTimingRange1x,
+    /// DisplayID 2.0 Formula Timing Data Block (tag `0x24`).
+    FormulaTiming,
+    /// DisplayID Type X Formula Timing Data Block (tag `0x2A`).
+    TypeXTiming,
+    /// Adaptive-Sync Data Block (tag `0x2B`).
+    AdaptiveSync,
+    /// ContainerID Data Block (tag `0x29`).
+    ContainerId,
+    /// DisplayID Type II Compressed Timing Data Block (tag `0x04`).
+    Type2Timing,
+    /// DisplayID Type III Short Timing Data Block (tag `0x05`).
+    Type3Timing,
+    /// DisplayID Type V Short Timing Data Block (tag `0x11`).
+    Type5Timing,
+    /// DisplayID Type VI Detailed Timing Data Block (tag `0x13`).
+    Type6Timing,
+    /// VESA DMT Timing Bitmap Data Block (tag `0x07`).
+    VesaDmtTimings,
+    /// CTA VIC Timing Bitmap Data Block (tag `0x08`).
+    CtaVicTimings,
+    /// Vendor-Specific Data Block (tags `0x7E` / `0x7F`).
+    VendorSpecific,
+    /// Display Device Data Block (tag `0x0C`).
+    DisplayDeviceData,
+    /// Interface Power Sequencing Data Block (tag `0x0D`).
+    InterfacePowerSequencing,
+    /// Transfer Characteristics Data Block (tag `0x0E`).
+    TransferCharacteristics,
+    /// Display Interface Data Block (tag `0x0F`).
+    DisplayInterface,
+    /// Brightness Luminance Range Data Block (tag `0x2E`).
+    BrightnessLuminanceRange,
+    /// DisplayID Enumerated Timing Code Data Block (tags `0x06` / `0x23`).
+    EnumeratedTiming,
+    /// Tiled Display Topology Data Block (tags `0x12` / `0x28`).
+    TiledDisplayTopology,
+    /// Embedded CTA-861 Data Block (tag `0x81`).
+    Cta,
+}
+
+impl DisplayIdDataBlockKind {
+    const fn matches_tag(self, tag: u8) -> bool {
+        match self {
+            Self::ProductIdentification => matches!(tag, 0x00 | 0x20),
+            Self::DisplayParameters => tag == 0x21,
+            Self::DisplayParameters1x => tag == 0x01,
+            Self::ColorCharacteristics => tag == 0x02,
+            Self::ProductSerialNumber => tag == 0x0A,
+            Self::GeneralPurposeAsciiString => tag == 0x0B,
+            Self::StereoInterface => matches!(tag, 0x10 | 0x27),
+            Self::DetailedTiming => matches!(tag, 0x03 | 0x22),
+            Self::InterfaceFeatures => tag == 0x26,
+            Self::DynamicVideoTimingRange => tag == 0x25,
+            Self::VideoTimingRange1x => tag == 0x09,
+            Self::FormulaTiming => tag == 0x24,
+            Self::TypeXTiming => tag == 0x2A,
+            Self::AdaptiveSync => tag == 0x2B,
+            Self::ContainerId => tag == 0x29,
+            Self::Type2Timing => tag == 0x04,
+            Self::Type3Timing => tag == 0x05,
+            Self::Type5Timing => tag == 0x11,
+            Self::Type6Timing => tag == 0x13,
+            Self::VesaDmtTimings => tag == 0x07,
+            Self::CtaVicTimings => tag == 0x08,
+            Self::VendorSpecific => matches!(tag, 0x7E | 0x7F),
+            Self::DisplayDeviceData => tag == 0x0C,
+            Self::InterfacePowerSequencing => tag == 0x0D,
+            Self::TransferCharacteristics => tag == 0x0E,
+            Self::DisplayInterface => tag == 0x0F,
+            Self::BrightnessLuminanceRange => tag == 0x2E,
+            Self::EnumeratedTiming => matches!(tag, 0x06 | 0x23),
+            Self::TiledDisplayTopology => matches!(tag, 0x12 | 0x28),
+            Self::Cta => tag == 0x81,
+        }
+    }
+}
+
 /// Errors returned while encoding EDID extension structures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -3260,6 +3365,48 @@ impl DisplayIdDataBlock {
                 payload: self.payload.clone(),
             }),
         }
+    }
+}
+
+/// A parsed-once view of the DisplayID data blocks in one extension block.
+///
+/// Creating a scan validates the DisplayID section header, length, and
+/// checksum once and parses the block list. Typed views are decoded on demand
+/// through [`Self::views`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdDataBlockScan {
+    blocks: Vec<DisplayIdDataBlock>,
+}
+
+impl DisplayIdDataBlockScan {
+    fn new(blocks: Vec<DisplayIdDataBlock>) -> Self {
+        Self { blocks }
+    }
+
+    /// Raw parsed DisplayID data blocks in source order.
+    #[must_use]
+    pub fn blocks(&self) -> &[DisplayIdDataBlock] {
+        &self.blocks
+    }
+
+    /// Decode typed views for every data block matching `kind`.
+    ///
+    /// Only blocks whose raw tag belongs to `kind` are decoded, so a malformed
+    /// block of another kind is skipped rather than failing the query. A
+    /// malformed matching block returns its decode error. Source order and
+    /// duplicate blocks are preserved.
+    pub fn views(
+        &self,
+        kind: DisplayIdDataBlockKind,
+    ) -> Result<Vec<DisplayIdDataBlockView>, ExtensionError> {
+        let mut views = Vec::new();
+        for block in &self.blocks {
+            if !kind.matches_tag(block.tag) {
+                continue;
+            }
+            views.push(block.view()?);
+        }
+        Ok(views)
     }
 }
 
@@ -6525,485 +6672,12 @@ impl EdidBlock {
         parse_display_id_data_blocks(&self.raw[5..5 + header.payload_length], 5)
     }
 
-    /// Read all Dynamic Video Timing Range Limits from DisplayID extension blocks.
-    pub fn display_id_dynamic_video_timing_ranges(
-        &self,
-    ) -> Result<Vec<DisplayIdDynamicVideoTimingRange>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut ranges = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x25) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::DynamicVideoTimingRange { range } = block.view()? {
-                ranges.push(range);
-            }
-        }
-        Ok(ranges)
-    }
-
-    /// Read all 1.x Video Timing Range Limits from DisplayID extension blocks.
-    pub fn display_id_video_timing_range_limits(
-        &self,
-    ) -> Result<Vec<DisplayIdVideoTimingRangeLimits>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut ranges = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x09) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::VideoTimingRange1x { range } = block.view()? {
-                ranges.push(range);
-            }
-        }
-        Ok(ranges)
-    }
-
-    /// Read all Display Interface Features from DisplayID extension blocks.
-    pub fn display_id_interface_features(
-        &self,
-    ) -> Result<Vec<DisplayIdInterfaceFeatures>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut features = Vec::new();
-        for block in blocks {
-            if block.tag != 0x26 {
-                continue;
-            }
-            if let DisplayIdDataBlockView::InterfaceFeatures { features: f } = block.view()? {
-                features.push(f);
-            }
-        }
-        Ok(features)
-    }
-
-    /// Read all 1.x Display Interface Data Blocks (Tag `0x0F`).
-    pub fn display_id_display_interfaces(
-        &self,
-    ) -> Result<Vec<DisplayIdDisplayInterface>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut interfaces = Vec::new();
-        for block in blocks {
-            if block.tag != 0x0F {
-                continue;
-            }
-            if let DisplayIdDataBlockView::DisplayInterface { interface } = block.view()? {
-                interfaces.push(interface);
-            }
-        }
-        Ok(interfaces)
-    }
-
-    /// Read all Product Identification blocks from DisplayID extension blocks.
-    pub fn display_id_product_identifications(
-        &self,
-    ) -> Result<Vec<DisplayIdProductIdentification>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut products = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x00 | 0x20) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::ProductIdentification { product } = block.view()? {
-                products.push(product);
-            }
-        }
-        Ok(products)
-    }
-
-    /// Read all Color Characteristics Data Blocks (Tag `0x02`).
-    pub fn display_id_color_characteristics(
-        &self,
-    ) -> Result<Vec<DisplayIdColorCharacteristics>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut characteristics = Vec::new();
-        for block in blocks {
-            if block.tag != 0x02 {
-                continue;
-            }
-            if let DisplayIdDataBlockView::ColorCharacteristics {
-                characteristics: item,
-            } = block.view()?
-            {
-                characteristics.push(item);
-            }
-        }
-        Ok(characteristics)
-    }
-
-    /// Read all 1.x Product Serial Number Data Blocks (Tag `0x0A`).
-    pub fn display_id_product_serial_numbers(
-        &self,
-    ) -> Result<Vec<DisplayIdStringBlock>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut serials = Vec::new();
-        for block in blocks {
-            if block.tag != 0x0A {
-                continue;
-            }
-            if let DisplayIdDataBlockView::ProductSerialNumber { serial } = block.view()? {
-                serials.push(serial);
-            }
-        }
-        Ok(serials)
-    }
-
-    /// Read all 1.x General Purpose ASCII String Data Blocks (Tag `0x0B`).
-    pub fn display_id_general_purpose_strings(
-        &self,
-    ) -> Result<Vec<DisplayIdStringBlock>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut strings = Vec::new();
-        for block in blocks {
-            if block.tag != 0x0B {
-                continue;
-            }
-            if let DisplayIdDataBlockView::GeneralPurposeAsciiString { text } = block.view()? {
-                strings.push(text);
-            }
-        }
-        Ok(strings)
-    }
-
-    /// Read all Stereo Display Interface Data Blocks (Tag `0x10` or `0x27`).
-    pub fn display_id_stereo_interfaces(
-        &self,
-    ) -> Result<Vec<DisplayIdStereoInterface>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut interfaces = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x10 | 0x27) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::StereoInterface { interface } = block.view()? {
-                interfaces.push(interface);
-            }
-        }
-        Ok(interfaces)
-    }
-
-    /// Read all Tiled Display Topology blocks from DisplayID extension blocks.
-    pub fn display_id_tiled_topologies(
-        &self,
-    ) -> Result<Vec<DisplayIdTiledDisplayTopology>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut topologies = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x12 | 0x28) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::TiledDisplayTopology { topology } = block.view()? {
-                topologies.push(topology);
-            }
-        }
-        Ok(topologies)
-    }
-
-    /// Read all Type IX formula-based timings from DisplayID extension blocks.
-    pub fn display_id_formula_timings(
-        &self,
-    ) -> Result<Vec<DisplayIdFormulaTiming>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x24) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::FormulaTiming { timings: t } = block.view()? {
-                timings.extend(t);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all Type IV/VIII enumerated timing codes from DisplayID extension blocks.
-    pub fn display_id_enumerated_timings(
-        &self,
-    ) -> Result<Vec<DisplayIdEnumeratedTiming>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x06 | 0x23) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::EnumeratedTiming {
-                code_type, codes, ..
-            } = block.view()?
-            {
-                timings.extend(
-                    codes
-                        .into_iter()
-                        .map(|code| DisplayIdEnumeratedTiming { code_type, code }),
-                );
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all VESA DMT presence bitmaps from DisplayID extension blocks.
-    pub fn display_id_vesa_dmt_timings(
-        &self,
-    ) -> Result<Vec<DisplayIdVesaDmtTimings>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut bitmaps = Vec::new();
-        for block in blocks {
-            if block.tag != 0x07 {
-                continue;
-            }
-            if let DisplayIdDataBlockView::VesaDmtTimings { timings } = block.view()? {
-                bitmaps.push(timings);
-            }
-        }
-        Ok(bitmaps)
-    }
-
-    /// Read all CTA-861 VIC presence bitmaps from DisplayID extension blocks.
-    pub fn display_id_cta_vic_timings(
-        &self,
-    ) -> Result<Vec<DisplayIdCtaVicTimings>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut bitmaps = Vec::new();
-        for block in blocks {
-            if block.tag != 0x08 {
-                continue;
-            }
-            if let DisplayIdDataBlockView::CtaVicTimings { timings } = block.view()? {
-                bitmaps.push(timings);
-            }
-        }
-        Ok(bitmaps)
-    }
-
-    /// Read all vendor-specific data blocks (Tags `0x7E` and `0x7F`).
-    pub fn display_id_vendor_specific(
-        &self,
-    ) -> Result<Vec<DisplayIdVendorSpecific>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut vendors = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x7E | 0x7F) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::VendorSpecific { vendor } = block.view()? {
-                vendors.push(vendor);
-            }
-        }
-        Ok(vendors)
-    }
-
-    /// Read all Display Device Data Blocks (Tag `0x0C`).
-    pub fn display_id_display_device_data(
-        &self,
-    ) -> Result<Vec<DisplayIdDisplayDeviceData>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut devices = Vec::new();
-        for block in blocks {
-            if block.tag != 0x0C {
-                continue;
-            }
-            if let DisplayIdDataBlockView::DisplayDeviceData { device } = block.view()? {
-                devices.push(device);
-            }
-        }
-        Ok(devices)
-    }
-
-    /// Read all Interface Power Sequencing Data Blocks (Tag `0x0D`).
-    pub fn display_id_interface_power_sequencing(
-        &self,
-    ) -> Result<Vec<DisplayIdInterfacePowerSequencing>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut sequences = Vec::new();
-        for block in blocks {
-            if block.tag != 0x0D {
-                continue;
-            }
-            if let DisplayIdDataBlockView::InterfacePowerSequencing { sequencing } = block.view()? {
-                sequences.push(sequencing);
-            }
-        }
-        Ok(sequences)
-    }
-
-    /// Read all Transfer Characteristics Data Blocks (Tag `0x0E`).
-    pub fn display_id_transfer_characteristics(
-        &self,
-    ) -> Result<Vec<DisplayIdTransferCharacteristics>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut characteristics = Vec::new();
-        for block in blocks {
-            if block.tag != 0x0E {
-                continue;
-            }
-            if let DisplayIdDataBlockView::TransferCharacteristics {
-                characteristics: curves,
-            } = block.view()?
-            {
-                characteristics.push(curves);
-            }
-        }
-        Ok(characteristics)
-    }
-
-    /// Read all Brightness Luminance Range Data Blocks (Tag `0x2E`).
-    pub fn display_id_brightness_luminance_ranges(
-        &self,
-    ) -> Result<Vec<DisplayIdBrightnessLuminanceRange>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut ranges = Vec::new();
-        for block in blocks {
-            if block.tag != 0x2E {
-                continue;
-            }
-            if let DisplayIdDataBlockView::BrightnessLuminanceRange { range } = block.view()? {
-                ranges.push(range);
-            }
-        }
-        Ok(ranges)
-    }
-
-    /// Read detailed timings from this DisplayID extension block.
-    pub fn display_id_detailed_timings(
-        &self,
-    ) -> Result<Vec<DisplayIdDetailedTiming>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x03 | 0x22) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::DetailedTiming {
-                timings: block_timings,
-            } = block.view()?
-            {
-                timings.extend(block_timings);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all Type II compressed timings from DisplayID extension blocks.
-    pub fn display_id_type2_timings(&self) -> Result<Vec<DisplayIdType2Timing>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x04) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::Type2Timing {
-                timings: block_timings,
-            } = block.view()?
-            {
-                timings.extend(block_timings);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all Type III short timings from DisplayID extension blocks.
-    pub fn display_id_type3_timings(&self) -> Result<Vec<DisplayIdType3Timing>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x05) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::Type3Timing {
-                timings: block_timings,
-            } = block.view()?
-            {
-                timings.extend(block_timings);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all Type V short timings from DisplayID extension blocks.
-    pub fn display_id_type5_timings(&self) -> Result<Vec<DisplayIdType5Timing>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x11) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::Type5Timing {
-                timings: block_timings,
-            } = block.view()?
-            {
-                timings.extend(block_timings);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all Type VI detailed timings from DisplayID extension blocks.
-    pub fn display_id_type6_timings(&self) -> Result<Vec<DisplayIdType6Timing>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x13) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::Type6Timing {
-                timings: block_timings,
-            } = block.view()?
-            {
-                timings.extend(block_timings);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all Type X formula-based timings from DisplayID extension blocks.
-    pub fn display_id_type_x_timings(&self) -> Result<Vec<DisplayIdTypeXTiming>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if !matches!(block.tag, 0x2A) {
-                continue;
-            }
-            if let DisplayIdDataBlockView::TypeXTiming {
-                timings: block_timings,
-            } = block.view()?
-            {
-                timings.extend(block_timings);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all DisplayID Adaptive Sync descriptors from DisplayID extension blocks.
-    pub fn display_id_adaptive_sync_descriptors(
-        &self,
-    ) -> Result<Vec<DisplayIdAdaptiveSyncDescriptor>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut descriptors = Vec::new();
-        for block in blocks {
-            if block.tag != 0x2B {
-                continue;
-            }
-            if let DisplayIdDataBlockView::AdaptiveSync {
-                descriptors: block_descriptors,
-            } = block.view()?
-            {
-                descriptors.extend(block_descriptors);
-            }
-        }
-        Ok(descriptors)
-    }
-
-    /// Read all DisplayID ContainerID blocks from DisplayID extension blocks.
-    pub fn display_id_container_ids(&self) -> Result<Vec<DisplayIdContainerId>, ExtensionError> {
-        let blocks = self.display_id_data_blocks()?;
-        let mut containers = Vec::new();
-        for block in blocks {
-            if block.tag != 0x29 {
-                continue;
-            }
-            if let DisplayIdDataBlockView::ContainerId { container } = block.view()? {
-                containers.push(container);
-            }
-        }
-        Ok(containers)
+    /// Parse this extension's DisplayID data blocks once for typed queries.
+    ///
+    /// The DisplayID section header, length, and checksum are validated once.
+    /// Use [`DisplayIdDataBlockScan::views`] to decode typed views on demand.
+    pub fn display_id_scan(&self) -> Result<DisplayIdDataBlockScan, ExtensionError> {
+        Ok(DisplayIdDataBlockScan::new(self.display_id_data_blocks()?))
     }
 
     /// Read the CTA-861 data-block collection without modifying the block.
@@ -7019,229 +6693,12 @@ impl EdidBlock {
         parse_cta_data_blocks(&self.raw[4..end], 4, dtd_offset == 0)
     }
 
-    /// Read DisplayID Type VII VTDB timings from CTA-861 extended data blocks.
-    pub fn cta_vtdb_type7_timings(&self) -> Result<Vec<DisplayIdDetailedTiming>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x22) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbType7 {
-                timing, ..
-            }) = block.view()?
-            {
-                timings.push(timing);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all DisplayID Type VIII VTDB blocks from CTA-861 extended data
-    /// blocks (extended tag `0x23`).
-    pub fn cta_vtdb_type8_blocks(&self) -> Result<Vec<CtaVtdbType8>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut vtdbs = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x23) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbType8(vtdb)) =
-                block.view()?
-            {
-                vtdbs.push(vtdb);
-            }
-        }
-        Ok(vtdbs)
-    }
-
-    /// Read DisplayID Type X VTDB timings from CTA-861 extended data blocks.
-    pub fn cta_vtdb_type_x_timings(&self) -> Result<Vec<DisplayIdTypeXTiming>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut timings = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x2A) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbTypeX {
-                timings: block_timings,
-            }) = block.view()?
-            {
-                timings.extend(block_timings);
-            }
-        }
-        Ok(timings)
-    }
-
-    /// Read all CTA-861 Video Format Preference Data Blocks (extended tag `0x0D`).
-    pub fn cta_video_format_preferences(
-        &self,
-    ) -> Result<Vec<CtaVideoFormatPreference>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut preferences = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x0D) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VideoFormatPreference(
-                preference,
-            )) = block.view()?
-            {
-                preferences.push(preference);
-            }
-        }
-        Ok(preferences)
-    }
-
-    /// Read all CTA-861 HDMI Audio Data Blocks (extended tag `0x12`).
-    pub fn cta_hdmi_audio_blocks(&self) -> Result<Vec<CtaHdmiAudio>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut audio_blocks = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x12) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) =
-                block.view()?
-            {
-                audio_blocks.push(audio);
-            }
-        }
-        Ok(audio_blocks)
-    }
-
-    /// Read all CTA-861 Room Configuration Data Blocks (extended tag `0x13`).
-    pub fn cta_room_configurations(&self) -> Result<Vec<CtaRoomConfiguration>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut rooms = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x13) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::RoomConfiguration(room)) =
-                block.view()?
-            {
-                rooms.push(room);
-            }
-        }
-        Ok(rooms)
-    }
-
-    /// Read all CTA-861 Speaker Location Data Blocks (extended tag `0x14`).
-    pub fn cta_speaker_location_blocks(
-        &self,
-    ) -> Result<Vec<CtaSpeakerLocationDataBlock>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut locations = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x14) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::SpeakerLocation(
-                speaker_locations,
-            )) = block.view()?
-            {
-                locations.push(speaker_locations);
-            }
-        }
-        Ok(locations)
-    }
-
-    /// Read all CTA Native Video Resolution Data Blocks (extended tag `0x08`).
-    pub fn cta_native_video_resolutions(
-        &self,
-    ) -> Result<Vec<CtaNativeVideoResolution>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut resolutions = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x08) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::NativeVideoResolution(
-                resolution,
-            )) = block.view()?
-            {
-                resolutions.push(resolution);
-            }
-        }
-        Ok(resolutions)
-    }
-
-    /// Read all HDMI Forum Source-Based Tone Mapping Data Blocks (extended tag
-    /// `0x7A`).
-    pub fn cta_hdmi_forum_sbtm_blocks(&self) -> Result<Vec<CtaHdmiForumSbtm>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut sbtm_blocks = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x7A) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumSbtm(sbtm)) =
-                block.view()?
-            {
-                sbtm_blocks.push(sbtm);
-            }
-        }
-        Ok(sbtm_blocks)
-    }
-
-    /// Read all VESA Display Device Data Blocks (extended tag `0x02`).
-    pub fn cta_vesa_display_device_blocks(
-        &self,
-    ) -> Result<Vec<CtaVesaDisplayDevice>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut devices = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x02) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VesaDisplayDevice(device)) =
-                block.view()?
-            {
-                devices.push(device);
-            }
-        }
-        Ok(devices)
-    }
-
-    /// Read all CTA-861 Vendor-Specific Video Data Blocks (extended tag `0x01`).
-    pub fn cta_vendor_specific_video_blocks(
-        &self,
-    ) -> Result<Vec<CtaVendorSpecificVideoBlock>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut vendors = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x01) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
-                vendor,
-            )) = block.view()?
-            {
-                vendors.push(vendor);
-            }
-        }
-        Ok(vendors)
-    }
-
-    /// Read all CTA-861 Vendor-Specific Audio Data Blocks (extended tag `0x11`).
-    pub fn cta_vendor_specific_audio_blocks(
-        &self,
-    ) -> Result<Vec<CtaVendorSpecificAudioBlock>, ExtensionError> {
-        let blocks = self.cta_data_blocks()?;
-        let mut vendors = Vec::new();
-        for block in blocks {
-            if block.tag != 7 || block.payload.first().copied() != Some(0x11) {
-                continue;
-            }
-            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
-                vendor,
-            )) = block.view()?
-            {
-                vendors.push(vendor);
-            }
-        }
-        Ok(vendors)
+    /// Parse this extension's CTA-861 data blocks once for typed queries.
+    ///
+    /// The CTA tag, DTD offset, and data-block collection are validated once.
+    /// Use [`CtaDataBlockScan::views`] to decode typed views on demand.
+    pub fn cta_scan(&self) -> Result<CtaDataBlockScan, ExtensionError> {
+        Ok(CtaDataBlockScan::new(self.cta_data_blocks()?))
     }
 
     /// Read the extension block count declared by an HDMI Forum EDID
@@ -7514,13 +6971,14 @@ fn parse_cta_data_blocks(
 mod tests {
     use super::{
         CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
-        CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
-        CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
-        CtaHdmiAudio3dLayout, CtaHdmiAudio3dSpeakerAllocation, CtaHdmiForumEeodb, CtaHdmiForumSbtm,
-        CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb, CtaInfoFrameDataBlock, CtaInfoFrameEntry,
-        CtaNativeVideoResolution, CtaNativeVideoResolutionImageSize, CtaRoomConfiguration,
-        CtaSbtmBrightness, CtaSbtmChromaticities, CtaSbtmChromaticityPoint, CtaSbtmDrdm,
-        CtaSbtmGamut, CtaSbtmGrdmSupport, CtaSbtmHgigDrdm, CtaSbtmTonePoint, CtaSpeakerAllocation,
+        CtaDataBlockKind, CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity,
+        CtaDolbyVisionDeepColor, CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb,
+        CtaExtendedDataBlockView, CtaHdmiAudio3dLayout, CtaHdmiAudio3dSpeakerAllocation,
+        CtaHdmiForumEeodb, CtaHdmiForumSbtm, CtaHdmiForumSinkCapability, CtaHdr10PlusVsvdb,
+        CtaInfoFrameDataBlock, CtaInfoFrameEntry, CtaNativeVideoResolution,
+        CtaNativeVideoResolutionImageSize, CtaRoomConfiguration, CtaSbtmBrightness,
+        CtaSbtmChromaticities, CtaSbtmChromaticityPoint, CtaSbtmDrdm, CtaSbtmGamut,
+        CtaSbtmGrdmSupport, CtaSbtmHgigDrdm, CtaSbtmTonePoint, CtaSpeakerAllocation,
         CtaSpeakerCoordinates, CtaSpeakerLocation, CtaSpeakerLocationDataBlock,
         CtaVendorSpecificAudioBlock, CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock,
         CtaVesaAnalogInterface, CtaVesaChromaticity, CtaVesaContentProtection,
@@ -7531,7 +6989,7 @@ mod tests {
         CtaY420Support, DisplayIdAnalogInterfaceType, DisplayIdAspectRatio,
         DisplayIdBrightnessLuminanceRange, DisplayIdColorCharacteristics, DisplayIdColorPoint,
         DisplayIdColorPrimaries, DisplayIdColorSpace, DisplayIdContentProtection,
-        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
+        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockKind, DisplayIdDataBlockView,
         DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
         DisplayIdDisplayDeviceData, DisplayIdDisplayInterface, DisplayIdDisplayParameters,
         DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
@@ -7545,6 +7003,25 @@ mod tests {
         DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
+
+    fn display_id_views(
+        block: &EdidBlock,
+        kind: DisplayIdDataBlockKind,
+    ) -> Vec<DisplayIdDataBlockView> {
+        block
+            .display_id_scan()
+            .expect("DisplayID scan")
+            .views(kind)
+            .expect("DisplayID views")
+    }
+
+    fn cta_views(block: &EdidBlock, kind: CtaDataBlockKind) -> Vec<CtaDataBlockView> {
+        block
+            .cta_scan()
+            .expect("CTA scan")
+            .views(kind)
+            .expect("CTA views")
+    }
 
     #[test]
     fn identifies_cta_and_reads_data_blocks() {
@@ -8008,10 +7485,13 @@ mod tests {
         let edid_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let ranges = edid_block.display_id_dynamic_video_timing_ranges().unwrap();
-        assert_eq!(ranges.len(), 1);
-        assert_eq!(ranges[0].min_vfreq_hz, 48);
-        assert_eq!(ranges[0].max_vfreq_hz, 165);
+        let views = display_id_views(&edid_block, DisplayIdDataBlockKind::DynamicVideoTimingRange);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::DynamicVideoTimingRange { range: queried } = &views[0] else {
+            panic!("expected DynamicVideoTimingRange view");
+        };
+        assert_eq!(queried.min_vfreq_hz, 48);
+        assert_eq!(queried.max_vfreq_hz, 165);
         // Mutation test
         let mut modified_range: DisplayIdDynamicVideoTimingRange = range.clone();
         modified_range.max_vfreq_hz = 240;
@@ -8233,9 +7713,12 @@ mod tests {
         let edid_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let topologies = edid_block.display_id_tiled_topologies().unwrap();
-        assert_eq!(topologies.len(), 1);
-        assert_eq!(topologies[0].tile_location_h, 1);
+        let views = display_id_views(&edid_block, DisplayIdDataBlockKind::TiledDisplayTopology);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::TiledDisplayTopology { topology: queried } = &views[0] else {
+            panic!("expected TiledDisplayTopology view");
+        };
+        assert_eq!(queried.tile_location_h, 1);
 
         // Rejection: tile location >= tile count.
         let bad_location = DisplayIdDataBlock {
@@ -8330,16 +7813,27 @@ mod tests {
         let edid_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let formulas = edid_block.display_id_formula_timings().unwrap();
-        assert_eq!(formulas.len(), 2);
-        assert_eq!(formulas[0].h_active, 1920);
+        let formula_views = display_id_views(&edid_block, DisplayIdDataBlockKind::FormulaTiming);
+        assert_eq!(formula_views.len(), 1);
+        let DisplayIdDataBlockView::FormulaTiming { timings } = &formula_views[0] else {
+            panic!("expected FormulaTiming view");
+        };
+        assert_eq!(timings.len(), 2);
+        assert_eq!(timings[0].h_active, 1920);
         let enum_edid =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&enum_block))
                 .unwrap();
-        let enum_timings = enum_edid.display_id_enumerated_timings().unwrap();
-        assert_eq!(enum_timings.len(), 3);
-        assert_eq!(enum_timings[0].code_type, 1);
-        assert_eq!(enum_timings[0].code, 16);
+        let enum_views = display_id_views(&enum_edid, DisplayIdDataBlockKind::EnumeratedTiming);
+        assert_eq!(enum_views.len(), 1);
+        let DisplayIdDataBlockView::EnumeratedTiming {
+            code_type, codes, ..
+        } = &enum_views[0]
+        else {
+            panic!("expected EnumeratedTiming view");
+        };
+        assert_eq!(*code_type, 1);
+        assert_eq!(codes.len(), 3);
+        assert_eq!(codes[0], 16);
 
         // Rejection: formula timing with zero active region.
         let bad_formula = DisplayIdDataBlockView::FormulaTiming {
@@ -8459,7 +7953,12 @@ mod tests {
         let edid_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        assert_eq!(edid_block.display_id_type_x_timings().unwrap().len(), 3);
+        let type_x_views = display_id_views(&edid_block, DisplayIdDataBlockKind::TypeXTiming);
+        assert_eq!(type_x_views.len(), 1);
+        let DisplayIdDataBlockView::TypeXTiming { timings } = &type_x_views[0] else {
+            panic!("expected TypeXTiming view");
+        };
+        assert_eq!(timings.len(), 3);
 
         // Reserved formulas and formula-specific flag mismatches do not expand.
         let mut invalid = timing;
@@ -8549,7 +8048,14 @@ mod tests {
         let edid_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let queried = edid_block.display_id_adaptive_sync_descriptors().unwrap();
+        let adaptive_views = display_id_views(&edid_block, DisplayIdDataBlockKind::AdaptiveSync);
+        assert_eq!(adaptive_views.len(), 1);
+        let DisplayIdDataBlockView::AdaptiveSync {
+            descriptors: queried,
+        } = &adaptive_views[0]
+        else {
+            panic!("expected AdaptiveSync view");
+        };
         assert_eq!(queried.len(), 2);
         assert_eq!(queried[0].min_refresh_hz, 30);
         assert_eq!(queried[0].max_refresh_hz, 120);
@@ -8662,10 +8168,12 @@ mod tests {
             std::slice::from_ref(&container_block),
         )
         .unwrap();
-        assert_eq!(
-            edid_block.display_id_container_ids().unwrap()[0].id,
-            container_payload
-        );
+        let container_views = display_id_views(&edid_block, DisplayIdDataBlockKind::ContainerId);
+        assert_eq!(container_views.len(), 1);
+        let DisplayIdDataBlockView::ContainerId { container: queried } = &container_views[0] else {
+            panic!("expected ContainerId view");
+        };
+        assert_eq!(queried.id, container_payload);
         let bad_container = DisplayIdDataBlock {
             tag: 0x29,
             revision: 0,
@@ -8800,11 +8308,14 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&tailed))
                 .unwrap();
-        let bitmaps = did_block.display_id_cta_vic_timings().unwrap();
-        assert_eq!(bitmaps.len(), 1);
-        assert_eq!(bitmaps[0].bitmap, tailed.payload[..8].to_vec());
-        assert_eq!(bitmaps[0].raw_tail, vec![0xAA, 0xBB]);
-        assert_eq!(bitmaps[0].vics(), vec![1, 2, 16, 64]);
+        let bitmap_views = display_id_views(&did_block, DisplayIdDataBlockKind::CtaVicTimings);
+        assert_eq!(bitmap_views.len(), 1);
+        let DisplayIdDataBlockView::CtaVicTimings { timings: bitmap } = &bitmap_views[0] else {
+            panic!("expected CtaVicTimings view");
+        };
+        assert_eq!(bitmap.bitmap, tailed.payload[..8].to_vec());
+        assert_eq!(bitmap.raw_tail, vec![0xAA, 0xBB]);
+        assert_eq!(bitmap.vics(), vec![1, 2, 16, 64]);
         let DisplayIdDataBlockView::CtaVicTimings { timings } = tailed.view().unwrap() else {
             panic!("expected CtaVicTimings view");
         };
@@ -8904,9 +8415,12 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let ranges = did_block.display_id_brightness_luminance_ranges().unwrap();
-        assert_eq!(ranges.len(), 1);
-        assert_eq!(ranges[0], *range);
+        let views = display_id_views(&did_block, DisplayIdDataBlockKind::BrightnessLuminanceRange);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::BrightnessLuminanceRange { range: queried } = &views[0] else {
+            panic!("expected BrightnessLuminanceRange view");
+        };
+        assert_eq!(*queried, *range);
     }
 
     #[test]
@@ -9035,9 +8549,15 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let items = did_block.display_id_color_characteristics().unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0], *characteristics);
+        let views = display_id_views(&did_block, DisplayIdDataBlockKind::ColorCharacteristics);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::ColorCharacteristics {
+            characteristics: queried,
+        } = &views[0]
+        else {
+            panic!("expected ColorCharacteristics view");
+        };
+        assert_eq!(*queried, *characteristics);
     }
 
     #[test]
@@ -9218,10 +8738,13 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let vendors = did_block.display_id_vendor_specific().unwrap();
-        assert_eq!(vendors.len(), 1);
-        assert_eq!(vendors[0].oui, [0x00, 0x10, 0xFA]);
-        assert_eq!(vendors[0].payload, vec![0x01, 0x02, 0xAA, 0xBB]);
+        let views = display_id_views(&did_block, DisplayIdDataBlockKind::VendorSpecific);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::VendorSpecific { vendor: queried } = &views[0] else {
+            panic!("expected VendorSpecific view");
+        };
+        assert_eq!(queried.oui, [0x00, 0x10, 0xFA]);
+        assert_eq!(queried.payload, vec![0x01, 0x02, 0xAA, 0xBB]);
 
         let short = DisplayIdDataBlock {
             tag: 0x7F,
@@ -9318,9 +8841,12 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let devices = did_block.display_id_display_device_data().unwrap();
-        assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0], *device);
+        let views = display_id_views(&did_block, DisplayIdDataBlockKind::DisplayDeviceData);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::DisplayDeviceData { device: queried } = &views[0] else {
+            panic!("expected DisplayDeviceData view");
+        };
+        assert_eq!(*queried, *device);
 
         for length in [12usize, 14, 26] {
             let bad = DisplayIdDataBlock {
@@ -9512,9 +9038,15 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let sequences = did_block.display_id_interface_power_sequencing().unwrap();
-        assert_eq!(sequences.len(), 1);
-        assert_eq!(sequences[0], *sequencing);
+        let views = display_id_views(&did_block, DisplayIdDataBlockKind::InterfacePowerSequencing);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::InterfacePowerSequencing {
+            sequencing: queried,
+        } = &views[0]
+        else {
+            panic!("expected InterfacePowerSequencing view");
+        };
+        assert_eq!(*queried, *sequencing);
 
         for length in [5usize, 7, 12] {
             let bad = DisplayIdDataBlock {
@@ -9613,9 +9145,15 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let read = did_block.display_id_transfer_characteristics().unwrap();
-        assert_eq!(read.len(), 1);
-        assert_eq!(read[0], *characteristics);
+        let views = display_id_views(&did_block, DisplayIdDataBlockKind::TransferCharacteristics);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::TransferCharacteristics {
+            characteristics: queried,
+        } = &views[0]
+        else {
+            panic!("expected TransferCharacteristics view");
+        };
+        assert_eq!(*queried, *characteristics);
 
         // Two sampled curves.
         let multi = DisplayIdDataBlock {
@@ -9844,15 +9382,15 @@ mod tests {
         let did_block =
             EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let interfaces = did_block.display_id_display_interfaces().unwrap();
-        assert_eq!(interfaces.len(), 1);
-        assert_eq!(interfaces[0], decoded);
-        assert!(
-            did_block
-                .display_id_interface_features()
-                .unwrap()
-                .is_empty()
-        );
+        let interface_views =
+            display_id_views(&did_block, DisplayIdDataBlockKind::DisplayInterface);
+        assert_eq!(interface_views.len(), 1);
+        let DisplayIdDataBlockView::DisplayInterface { interface: queried } = &interface_views[0]
+        else {
+            panic!("expected DisplayInterface view");
+        };
+        assert_eq!(*queried, decoded);
+        assert!(display_id_views(&did_block, DisplayIdDataBlockKind::InterfaceFeatures).is_empty());
 
         // Analog interface subtype uses the low nibble; link_count stays zero.
         let analog = DisplayIdDataBlock {
@@ -10021,8 +9559,16 @@ mod tests {
 
         let edid_block =
             EdidBlock::from_cta_data_blocks(3, &[type7.clone(), type_x.clone()]).unwrap();
-        assert_eq!(edid_block.cta_vtdb_type7_timings().unwrap().len(), 1);
-        assert_eq!(edid_block.cta_vtdb_type_x_timings().unwrap().len(), 3);
+        assert_eq!(cta_views(&edid_block, CtaDataBlockKind::VtdbType7).len(), 1);
+        let type_x_views = cta_views(&edid_block, CtaDataBlockKind::VtdbTypeX);
+        assert_eq!(type_x_views.len(), 1);
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbTypeX {
+            timings: type_x_timings,
+        }) = &type_x_views[0]
+        else {
+            panic!("expected VtdbTypeX view");
+        };
+        assert_eq!(type_x_timings.len(), 3);
 
         // Type VII descriptor tail bytes are preserved.
         let mut with_extra = type7_payload.clone();
@@ -10230,9 +9776,12 @@ mod tests {
         let edid_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block_2x))
                 .unwrap();
-        let products = edid_block.display_id_product_identifications().unwrap();
-        assert_eq!(products.len(), 1);
-        assert_eq!(products[0].product_code, 0xBBAA);
+        let views = display_id_views(&edid_block, DisplayIdDataBlockKind::ProductIdentification);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::ProductIdentification { product: queried } = &views[0] else {
+            panic!("expected ProductIdentification view");
+        };
+        assert_eq!(queried.product_code, 0xBBAA);
 
         // Rejection: year outside 2000..=2255.
         let invalid_year = DisplayIdDataBlockView::ProductIdentification {
@@ -10309,9 +9858,12 @@ mod tests {
         let edid_block =
             EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block))
                 .unwrap();
-        let features_list = edid_block.display_id_interface_features().unwrap();
-        assert_eq!(features_list.len(), 1);
-        assert!(features_list[0].supports_bt2020_st2084());
+        let views = display_id_views(&edid_block, DisplayIdDataBlockKind::InterfaceFeatures);
+        assert_eq!(views.len(), 1);
+        let DisplayIdDataBlockView::InterfaceFeatures { features: queried } = &views[0] else {
+            panic!("expected InterfaceFeatures view");
+        };
+        assert!(queried.supports_bt2020_st2084());
 
         // Mutation
         let mut features: DisplayIdInterfaceFeatures = features.clone();
@@ -11215,14 +10767,21 @@ mod tests {
             },
         ];
         let block = EdidBlock::from_cta_data_blocks_and_timings(3, &blocks, &[]).unwrap();
-        let vendors = block.cta_vendor_specific_video_blocks().unwrap();
-        assert_eq!(vendors.len(), 2);
+        let views = cta_views(&block, CtaDataBlockKind::VendorSpecificVideo);
+        assert_eq!(views.len(), 2);
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(first)) =
+            &views[0]
+        else {
+            panic!("expected VendorSpecificVideo view");
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(second)) =
+            &views[1]
+        else {
+            panic!("expected VendorSpecificVideo view");
+        };
+        assert!(matches!(first, CtaVendorSpecificVideoBlock::Hdr10Plus(_)));
         assert!(matches!(
-            vendors[0],
-            CtaVendorSpecificVideoBlock::Hdr10Plus(_)
-        ));
-        assert!(matches!(
-            vendors[1],
+            second,
             CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V2(_))
         ));
     }
@@ -11376,14 +10935,24 @@ mod tests {
             other,
         ];
         let edid_block = EdidBlock::from_cta_data_blocks_and_timings(3, &blocks, &[]).unwrap();
-        let vendors = edid_block.cta_vendor_specific_audio_blocks().unwrap();
-        assert_eq!(vendors.len(), 2);
+        let views = cta_views(&edid_block, CtaDataBlockKind::VendorSpecificAudio);
+        assert_eq!(views.len(), 2);
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(first)) =
+            &views[0]
+        else {
+            panic!("expected VendorSpecificAudio view");
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(second)) =
+            &views[1]
+        else {
+            panic!("expected VendorSpecificAudio view");
+        };
         assert!(matches!(
-            &vendors[0],
+            first,
             CtaVendorSpecificAudioBlock::Dolby(audio) if audio.version == 1
         ));
         assert!(matches!(
-            vendors[1],
+            second,
             CtaVendorSpecificAudioBlock::Other {
                 oui: [0x04, 0x03, 0x02],
                 ..
@@ -13521,17 +13090,30 @@ mod tests {
 
         let block = EdidBlock::from_display_id_data_blocks(0x13, 3, 0, &[serial_block, text_block])
             .unwrap();
+        let serial_views = display_id_views(&block, DisplayIdDataBlockKind::ProductSerialNumber);
+        assert_eq!(serial_views.len(), 1);
+        let DisplayIdDataBlockView::ProductSerialNumber { serial: queried } = &serial_views[0]
+        else {
+            panic!("expected ProductSerialNumber view");
+        };
         assert_eq!(
-            block.display_id_product_serial_numbers().unwrap(),
-            vec![DisplayIdStringBlock {
+            *queried,
+            DisplayIdStringBlock {
                 bytes: b"SN-42\n         ".to_vec()
-            }]
+            }
         );
+        let text_views =
+            display_id_views(&block, DisplayIdDataBlockKind::GeneralPurposeAsciiString);
+        assert_eq!(text_views.len(), 1);
+        let DisplayIdDataBlockView::GeneralPurposeAsciiString { text: queried } = &text_views[0]
+        else {
+            panic!("expected GeneralPurposeAsciiString view");
+        };
         assert_eq!(
-            block.display_id_general_purpose_strings().unwrap(),
-            vec![DisplayIdStringBlock {
+            *queried,
+            DisplayIdStringBlock {
                 bytes: b"APP TEXT\n".to_vec()
-            }]
+            }
         );
     }
 
@@ -13688,7 +13270,10 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(block.display_id_stereo_interfaces().unwrap().len(), 2);
+        assert_eq!(
+            display_id_views(&block, DisplayIdDataBlockKind::StereoInterface).len(),
+            2
+        );
     }
 
     #[test]
@@ -13981,7 +13566,10 @@ mod tests {
         );
 
         let extension = EdidBlock::from_cta_data_blocks(3, &[block]).unwrap();
-        assert_eq!(extension.cta_native_video_resolutions().unwrap().len(), 1);
+        assert_eq!(
+            cta_views(&extension, CtaDataBlockKind::NativeVideoResolution).len(),
+            1
+        );
     }
 
     #[test]
@@ -14121,7 +13709,7 @@ mod tests {
         );
 
         let extension = EdidBlock::from_cta_data_blocks(3, &[one_byte, two_byte]).unwrap();
-        assert_eq!(extension.cta_vtdb_type8_blocks().unwrap().len(), 2);
+        assert_eq!(cta_views(&extension, CtaDataBlockKind::VtdbType8).len(), 2);
     }
 
     #[test]
@@ -14366,7 +13954,10 @@ mod tests {
         ));
 
         let extension = EdidBlock::from_cta_data_blocks(3, &[non_drdm, explicit, hgig]).unwrap();
-        assert_eq!(extension.cta_hdmi_forum_sbtm_blocks().unwrap().len(), 3);
+        assert_eq!(
+            cta_views(&extension, CtaDataBlockKind::HdmiForumSbtm).len(),
+            3
+        );
     }
 
     #[test]
@@ -14518,7 +14109,10 @@ mod tests {
         ));
 
         let extension = EdidBlock::from_cta_data_blocks(3, &[minimal, full]).unwrap();
-        assert_eq!(extension.cta_room_configurations().unwrap().len(), 2);
+        assert_eq!(
+            cta_views(&extension, CtaDataBlockKind::RoomConfiguration).len(),
+            2
+        );
     }
 
     #[test]
@@ -14653,7 +14247,10 @@ mod tests {
         );
 
         let extension = EdidBlock::from_cta_data_blocks(3, &[block]).unwrap();
-        assert_eq!(extension.cta_speaker_location_blocks().unwrap().len(), 1);
+        assert_eq!(
+            cta_views(&extension, CtaDataBlockKind::SpeakerLocation).len(),
+            1
+        );
     }
 
     #[test]
@@ -14970,6 +14567,9 @@ mod tests {
         );
 
         let extension = EdidBlock::from_cta_data_blocks(3, &[block]).unwrap();
-        assert_eq!(extension.cta_vesa_display_device_blocks().unwrap().len(), 1);
+        assert_eq!(
+            cta_views(&extension, CtaDataBlockKind::VesaDisplayDevice).len(),
+            1
+        );
     }
 }

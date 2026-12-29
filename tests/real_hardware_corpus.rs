@@ -9,15 +9,29 @@
 use std::path::PathBuf;
 
 use edid_seria::{
-    CtaAudioDescriptor, CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionInterface,
-    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiAudio3dLayout,
+    CtaAudioDescriptor, CtaDataBlockKind, CtaDataBlockView, CtaDolbyVisionChromaticity,
+    CtaDolbyVisionInterface, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiAudio3dLayout,
     CtaHdmiAudio3dSpeakerAllocation, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
     CtaVendorSpecificVideoBlock, CtaVideoFormatPreferenceReference, DigitalBitDepth,
     DigitalInterface, DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdContentProtection,
-    DisplayIdDataBlockView, DisplayIdInterfaceType, DisplayIdSpreadSpectrum, DisplayTiming, Edid,
-    EdidError, FeatureColorSupport, VideoInputDefinition, serialize_resolutions,
-    serialize_resolutions_checked,
+    DisplayIdDataBlockKind, DisplayIdDataBlockView, DisplayIdInterfaceType,
+    DisplayIdSpreadSpectrum, DisplayTiming, Edid, EdidError, FeatureColorSupport,
+    VideoInputDefinition, serialize_resolutions, serialize_resolutions_checked,
 };
+
+fn display_id_views(
+    block: &edid_seria::EdidBlock,
+    kind: DisplayIdDataBlockKind,
+) -> Result<Vec<DisplayIdDataBlockView>, edid_seria::ExtensionError> {
+    block.display_id_scan()?.views(kind)
+}
+
+fn cta_views(
+    block: &edid_seria::EdidBlock,
+    kind: CtaDataBlockKind,
+) -> Result<Vec<CtaDataBlockView>, edid_seria::ExtensionError> {
+    block.cta_scan()?.views(kind)
+}
 
 struct Case {
     file: &'static str,
@@ -326,7 +340,13 @@ fn vsp_vesa_dmt_bitmap_is_typed_and_aggregated() {
     let bitmaps: Vec<_> = edid
         .extensions
         .iter()
-        .flat_map(|extension| extension.display_id_vesa_dmt_timings().unwrap_or_default())
+        .flat_map(|extension| {
+            display_id_views(extension, DisplayIdDataBlockKind::VesaDmtTimings).unwrap_or_default()
+        })
+        .filter_map(|view| match view {
+            DisplayIdDataBlockView::VesaDmtTimings { timings } => Some(timings),
+            _ => None,
+        })
         .collect();
     assert_eq!(bitmaps.len(), 1);
     assert_eq!(bitmaps[0].ids(), vec![0x1C, 0x23, 0x33, 0x3A, 0x45]);
@@ -351,7 +371,16 @@ fn vsp_vesa_dmt_bitmap_is_typed_and_aggregated() {
 fn philips_video_format_preference_is_typed() {
     let edid = Edid::from_bytes(&load("linuxhw-philips-phl0000-2e1586318014.bin")).unwrap();
     let cta = &edid.extensions[0];
-    let preferences = cta.cta_video_format_preferences().unwrap();
+    let preferences: Vec<_> = cta_views(cta, CtaDataBlockKind::VideoFormatPreference)
+        .unwrap()
+        .into_iter()
+        .filter_map(|view| match view {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VideoFormatPreference(pref)) => {
+                Some(pref)
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(preferences.len(), 1);
     assert_eq!(preferences[0].svrs, vec![0x61, 0x5D, 0x5F, 0x10]);
     assert_eq!(
@@ -376,7 +405,14 @@ fn philips_video_format_preference_is_typed() {
 fn tcl_hdmi_audio_is_typed() {
     let edid = Edid::from_bytes(&load("linuxhw-tcl-tcl5655-1723ff2dc6d1.bin")).unwrap();
     let cta = &edid.extensions[0];
-    let audio_blocks = cta.cta_hdmi_audio_blocks().unwrap();
+    let audio_blocks: Vec<_> = cta_views(cta, CtaDataBlockKind::HdmiAudio)
+        .unwrap()
+        .into_iter()
+        .filter_map(|view| match view {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiAudio(audio)) => Some(audio),
+            _ => None,
+        })
+        .collect();
     assert_eq!(audio_blocks.len(), 1);
     let audio = &audio_blocks[0];
     assert_eq!(audio.max_streams, 1);
@@ -451,7 +487,13 @@ fn apple_vendor_blocks_preserve_oui_payload_and_revision() {
     let vendors: Vec<_> = edid
         .extensions
         .iter()
-        .flat_map(|extension| extension.display_id_vendor_specific().unwrap_or_default())
+        .flat_map(|extension| {
+            display_id_views(extension, DisplayIdDataBlockKind::VendorSpecific).unwrap_or_default()
+        })
+        .filter_map(|view| match view {
+            DisplayIdDataBlockView::VendorSpecific { vendor } => Some(vendor),
+            _ => None,
+        })
         .collect();
 
     assert_eq!(vendors.len(), 3);
@@ -499,9 +541,12 @@ fn asus_display_interface_is_typed_and_not_features() {
         .extensions
         .iter()
         .flat_map(|extension| {
-            extension
-                .display_id_display_interfaces()
+            display_id_views(extension, DisplayIdDataBlockKind::DisplayInterface)
                 .unwrap_or_default()
+        })
+        .filter_map(|view| match view {
+            DisplayIdDataBlockView::DisplayInterface { interface } => Some(interface),
+            _ => None,
         })
         .collect();
     assert_eq!(interfaces.len(), 1);
@@ -538,9 +583,12 @@ fn asus_display_interface_is_typed_and_not_features() {
         .extensions
         .iter()
         .flat_map(|extension| {
-            extension
-                .display_id_interface_features()
+            display_id_views(extension, DisplayIdDataBlockKind::InterfaceFeatures)
                 .unwrap_or_default()
+        })
+        .filter_map(|view| match view {
+            DisplayIdDataBlockView::InterfaceFeatures { features } => Some(features),
+            _ => None,
         })
         .collect();
     assert!(features.is_empty(), "0x0F must not decode as 0x26");
@@ -553,9 +601,14 @@ fn asus_color_characteristics_is_typed() {
         .extensions
         .iter()
         .flat_map(|extension| {
-            extension
-                .display_id_color_characteristics()
+            display_id_views(extension, DisplayIdDataBlockKind::ColorCharacteristics)
                 .unwrap_or_default()
+        })
+        .filter_map(|view| match view {
+            DisplayIdDataBlockView::ColorCharacteristics { characteristics } => {
+                Some(characteristics)
+            }
+            _ => None,
         })
         .collect();
     assert_eq!(characteristics.len(), 1);
@@ -612,9 +665,12 @@ fn sdc4206_brightness_luminance_range_is_typed() {
         .extensions
         .iter()
         .flat_map(|extension| {
-            extension
-                .display_id_brightness_luminance_ranges()
+            display_id_views(extension, DisplayIdDataBlockKind::BrightnessLuminanceRange)
                 .unwrap_or_default()
+        })
+        .filter_map(|view| match view {
+            DisplayIdDataBlockView::BrightnessLuminanceRange { range } => Some(range),
+            _ => None,
         })
         .collect();
     assert_eq!(ranges.len(), 1);
@@ -713,8 +769,16 @@ fn mi_cta_vtdbs_are_typed() {
     let mut type7 = 0;
     let mut type_x = Vec::new();
     for extension in &edid.extensions {
-        type7 += extension.cta_vtdb_type7_timings().unwrap().len();
-        type_x.extend(extension.cta_vtdb_type_x_timings().unwrap());
+        type7 += cta_views(extension, CtaDataBlockKind::VtdbType7)
+            .unwrap()
+            .len();
+        for view in cta_views(extension, CtaDataBlockKind::VtdbTypeX).unwrap() {
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VtdbTypeX { timings }) =
+                view
+            {
+                type_x.extend(timings);
+            }
+        }
     }
     assert_eq!(type7, 1);
     assert_eq!(type_x.len(), 5);
@@ -770,9 +834,16 @@ fn eeodb_fixture_serializes_through_both_pipelines() {
 #[test]
 fn denon_vsadb_fixture_is_typed() {
     let edid = Edid::from_bytes(&load("linuxhw-denon-don0046-3d23e2577321.bin")).unwrap();
-    let vendors = edid.extensions[0]
-        .cta_vendor_specific_audio_blocks()
-        .unwrap();
+    let vendors: Vec<_> = cta_views(&edid.extensions[0], CtaDataBlockKind::VendorSpecificAudio)
+        .unwrap()
+        .into_iter()
+        .filter_map(|view| match view {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(vendor)) => {
+                Some(vendor)
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(vendors.len(), 1);
     let CtaVendorSpecificAudioBlock::Dolby(audio) = &vendors[0] else {
         panic!("expected Dolby Audio VSADB");
@@ -850,9 +921,16 @@ fn cta_vendor_specific_video_blocks_are_typed() {
 
     // Dolby Vision version 0 (Vizio VIZ1018).
     let edid = Edid::from_bytes(&load("linuxhw-vizio-viz1018-b975628ca28e.bin")).unwrap();
-    let vendors = edid.extensions[0]
-        .cta_vendor_specific_video_blocks()
-        .unwrap();
+    let vendors: Vec<_> = cta_views(&edid.extensions[0], CtaDataBlockKind::VendorSpecificVideo)
+        .unwrap()
+        .into_iter()
+        .filter_map(|view| match view {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(vendor)) => {
+                Some(vendor)
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(vendors.len(), 1);
     let CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V0(v0)) = &vendors[0] else {
         panic!("expected Dolby Vision version 0");
@@ -870,9 +948,16 @@ fn cta_vendor_specific_video_blocks_are_typed() {
 
     // Dolby Vision version 1 packed unique primaries (Goldstar GSM0001).
     let edid = Edid::from_bytes(&load("linuxhw-goldstar-gsm0001-549a07eb853a.bin")).unwrap();
-    let vendors = edid.extensions[0]
-        .cta_vendor_specific_video_blocks()
-        .unwrap();
+    let vendors: Vec<_> = cta_views(&edid.extensions[0], CtaDataBlockKind::VendorSpecificVideo)
+        .unwrap()
+        .into_iter()
+        .filter_map(|view| match view {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(vendor)) => {
+                Some(vendor)
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(vendors.len(), 1);
     let CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V1(v1)) = &vendors[0] else {
         panic!("expected Dolby Vision version 1");
@@ -890,9 +975,16 @@ fn cta_vendor_specific_video_blocks_are_typed() {
 
     // Dolby Vision version 2 (Dell DELA246).
     let edid = Edid::from_bytes(&load("linuxhw-dell-dela246-4f303139cf4f.bin")).unwrap();
-    let vendors = edid.extensions[0]
-        .cta_vendor_specific_video_blocks()
-        .unwrap();
+    let vendors: Vec<_> = cta_views(&edid.extensions[0], CtaDataBlockKind::VendorSpecificVideo)
+        .unwrap()
+        .into_iter()
+        .filter_map(|view| match view {
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(vendor)) => {
+                Some(vendor)
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(vendors.len(), 1);
     let CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V2(v2)) = &vendors[0] else {
         panic!("expected Dolby Vision version 2");
@@ -913,9 +1005,15 @@ fn cta_vendor_specific_video_blocks_are_typed() {
     let mut hdr = Vec::new();
     for extension in &edid.extensions {
         hdr.extend(
-            extension
-                .cta_vendor_specific_video_blocks()
-                .unwrap_or_default(),
+            cta_views(extension, CtaDataBlockKind::VendorSpecificVideo)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|view| match view {
+                    CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                        vendor,
+                    )) => Some(vendor),
+                    _ => None,
+                }),
         );
     }
     assert_eq!(hdr.len(), 1);

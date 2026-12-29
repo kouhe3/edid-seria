@@ -1008,6 +1008,103 @@ pub enum CtaExtendedDataBlockView {
     },
 }
 
+/// Kind of a CTA-861 data block that has a typed view.
+///
+/// A kind owns its raw tag rule, including the extended tag for extended data
+/// blocks. Callers select a kind without knowing raw tag codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CtaDataBlockKind {
+    /// Video Data Block (tag 2).
+    Video,
+    /// Short Audio Descriptor Data Block (tag 1).
+    Audio,
+    /// Speaker Allocation Data Block (tag 4).
+    SpeakerAllocation,
+    /// Vendor-Specific Data Block (tag 3).
+    VendorSpecific,
+    /// Video Capability Data Block (extended tag `0x00`).
+    VideoCapability,
+    /// Vendor-Specific Video Data Block (extended tag `0x01`).
+    VendorSpecificVideo,
+    /// Vendor-Specific Audio Data Block (extended tag `0x11`).
+    VendorSpecificAudio,
+    /// VESA Display Device Data Block (extended tag `0x02`).
+    VesaDisplayDevice,
+    /// Colorimetry Data Block (extended tag `0x05`).
+    Colorimetry,
+    /// HDR Static Metadata Data Block (extended tag `0x06`).
+    HdrStaticMetadata,
+    /// HDR Dynamic Metadata Data Block (extended tag `0x07`).
+    HdrDynamicMetadata,
+    /// Video Format Preference Data Block (extended tag `0x0D`).
+    VideoFormatPreference,
+    /// YCbCr 4:2:0 Video Data Block (extended tag `0x0E`).
+    Y420Video,
+    /// YCbCr 4:2:0 Capability Map Data Block (extended tag `0x0F`).
+    Y420CapabilityMap,
+    /// Native Video Resolution Data Block (extended tag `0x08`).
+    NativeVideoResolution,
+    /// HDMI Audio Data Block (extended tag `0x12`).
+    HdmiAudio,
+    /// Room Configuration Data Block (extended tag `0x13`).
+    RoomConfiguration,
+    /// Speaker Location Data Block (extended tag `0x14`).
+    SpeakerLocation,
+    /// Adaptive-Sync Data Block (extended tag `0x1A`).
+    AdaptiveSync,
+    /// InfoFrame Data Block (extended tag `0x20`).
+    InfoFrameDataBlock,
+    /// HDMI Forum EDID Extension Override Data Block (extended tag `0x78`).
+    HdmiForumEeodb,
+    /// HDMI Forum Sink Capability Data Block (extended tag `0x79`).
+    HdmiForumSinkCapability,
+    /// DisplayID Type VII Video Timing Data Block (extended tag `0x22`).
+    VtdbType7,
+    /// DisplayID Type VIII Video Timing Data Block (extended tag `0x23`).
+    VtdbType8,
+    /// DisplayID Type X Video Timing Data Block (extended tag `0x2A`).
+    VtdbTypeX,
+    /// HDMI Forum Source-Based Tone Mapping Data Block (extended tag `0x7A`).
+    HdmiForumSbtm,
+}
+
+impl CtaDataBlockKind {
+    fn matches_block(self, block: &CtaDataBlock) -> bool {
+        match self {
+            Self::Video => block.tag == 2,
+            Self::Audio => block.tag == 1,
+            Self::SpeakerAllocation => block.tag == 4,
+            Self::VendorSpecific => block.tag == 3,
+            Self::VideoCapability => matches_extended_tag(block, 0x00),
+            Self::VendorSpecificVideo => matches_extended_tag(block, 0x01),
+            Self::VendorSpecificAudio => matches_extended_tag(block, 0x11),
+            Self::VesaDisplayDevice => matches_extended_tag(block, 0x02),
+            Self::Colorimetry => matches_extended_tag(block, 0x05),
+            Self::HdrStaticMetadata => matches_extended_tag(block, 0x06),
+            Self::HdrDynamicMetadata => matches_extended_tag(block, 0x07),
+            Self::VideoFormatPreference => matches_extended_tag(block, 0x0D),
+            Self::Y420Video => matches_extended_tag(block, 0x0E),
+            Self::Y420CapabilityMap => matches_extended_tag(block, 0x0F),
+            Self::NativeVideoResolution => matches_extended_tag(block, 0x08),
+            Self::HdmiAudio => matches_extended_tag(block, 0x12),
+            Self::RoomConfiguration => matches_extended_tag(block, 0x13),
+            Self::SpeakerLocation => matches_extended_tag(block, 0x14),
+            Self::AdaptiveSync => matches_extended_tag(block, 0x1A),
+            Self::InfoFrameDataBlock => matches_extended_tag(block, 0x20),
+            Self::HdmiForumEeodb => matches_extended_tag(block, 0x78),
+            Self::HdmiForumSinkCapability => matches_extended_tag(block, 0x79),
+            Self::VtdbType7 => matches_extended_tag(block, 0x22),
+            Self::VtdbType8 => matches_extended_tag(block, 0x23),
+            Self::VtdbTypeX => matches_extended_tag(block, 0x2A),
+            Self::HdmiForumSbtm => matches_extended_tag(block, 0x7A),
+        }
+    }
+}
+
+fn matches_extended_tag(block: &CtaDataBlock, extended_tag: u8) -> bool {
+    block.tag == 7 && block.payload.first() == Some(&extended_tag)
+}
+
 /// A CTA-861 Adaptive-Sync Data Block (Extended Tag 0x1A).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CtaAdaptiveSync {
@@ -5170,5 +5267,44 @@ impl CtaDataBlock {
                 },
             )),
         }
+    }
+}
+
+/// A parsed-once view of the CTA-861 data blocks in one extension block.
+///
+/// Creating a scan validates the CTA tag, DTD offset, and data-block
+/// collection once and parses the block list. Typed views are decoded on
+/// demand through [`Self::views`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaDataBlockScan {
+    blocks: Vec<CtaDataBlock>,
+}
+
+impl CtaDataBlockScan {
+    pub(super) fn new(blocks: Vec<CtaDataBlock>) -> Self {
+        Self { blocks }
+    }
+
+    /// Raw parsed CTA-861 data blocks in source order.
+    #[must_use]
+    pub fn blocks(&self) -> &[CtaDataBlock] {
+        &self.blocks
+    }
+
+    /// Decode typed views for every data block matching `kind`.
+    ///
+    /// Only blocks matching `kind`'s raw tag (and extended tag, for extended
+    /// kinds) are decoded, so a malformed block of another kind is skipped
+    /// rather than failing the query. A malformed matching block returns its
+    /// decode error. Source order and duplicate blocks are preserved.
+    pub fn views(&self, kind: CtaDataBlockKind) -> Result<Vec<CtaDataBlockView>, ExtensionError> {
+        let mut views = Vec::new();
+        for block in &self.blocks {
+            if !kind.matches_block(block) {
+                continue;
+            }
+            views.push(block.view()?);
+        }
+        Ok(views)
     }
 }
