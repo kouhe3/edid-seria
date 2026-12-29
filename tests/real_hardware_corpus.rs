@@ -11,9 +11,10 @@ use std::path::PathBuf;
 use edid_seria::{
     CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionInterface, CtaDolbyVisionVsvdb,
     CtaExtendedDataBlockView, CtaVendorSpecificVideoBlock, DigitalBitDepth, DigitalInterface,
-    DisplayIdContentProtection, DisplayIdDataBlockView, DisplayIdInterfaceType,
-    DisplayIdSpreadSpectrum, DisplayTiming, Edid, EdidError, FeatureColorSupport,
-    VideoInputDefinition, serialize_resolutions, serialize_resolutions_checked,
+    DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdContentProtection,
+    DisplayIdDataBlockView, DisplayIdInterfaceType, DisplayIdSpreadSpectrum, DisplayTiming, Edid,
+    EdidError, FeatureColorSupport, VideoInputDefinition, serialize_resolutions,
+    serialize_resolutions_checked,
 };
 
 struct Case {
@@ -398,6 +399,65 @@ fn asus_display_interface_is_typed_and_not_features() {
         })
         .collect();
     assert!(features.is_empty(), "0x0F must not decode as 0x26");
+}
+
+#[test]
+fn asus_color_characteristics_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-asus-aus25b5-1d0b109a50e2.bin")).unwrap();
+    let characteristics: Vec<_> = edid
+        .extensions
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .display_id_color_characteristics()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(characteristics.len(), 1);
+    let color = &characteristics[0];
+    assert!(!color.cie_1976);
+    assert_eq!(color.transfer_characteristics_id, 0);
+    assert!(!color.temporal_color);
+    let DisplayIdColorPrimaries::Coordinates(primaries) = &color.primaries else {
+        panic!("expected explicit primaries");
+    };
+    assert_eq!(
+        primaries,
+        &vec![
+            DisplayIdColorPoint {
+                x: 0x0A55,
+                y: 0x0583,
+            },
+            DisplayIdColorPoint {
+                x: 0x04F0,
+                y: 0x0A3E,
+            },
+            DisplayIdColorPoint {
+                x: 0x0260,
+                y: 0x00C8,
+            },
+        ]
+    );
+    assert_eq!(
+        color.white_points,
+        vec![DisplayIdColorPoint {
+            x: 0x0501,
+            y: 0x0544,
+        }]
+    );
+
+    let display_id = edid
+        .extensions
+        .iter()
+        .find(|extension| extension.display_id_data_blocks().is_ok())
+        .unwrap();
+    let block = display_id
+        .display_id_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.tag == 0x02)
+        .unwrap();
+    assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
 }
 
 #[test]

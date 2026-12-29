@@ -466,6 +466,106 @@ pub struct DisplayIdDisplayParameters {
     pub raw: Vec<u8>,
 }
 
+/// A CIE chromaticity point from a DisplayID Color Characteristics Data Block.
+///
+/// Coordinates are 12-bit fractions with a denominator of 4096
+/// (`x = value / 4096`, `y = value / 4096`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdColorPoint {
+    /// CIE x coordinate (numerator over 4096).
+    pub x: u16,
+    /// CIE y coordinate (numerator over 4096).
+    pub y: u16,
+}
+
+/// Standard color space identifier of a DisplayID Color Characteristics Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdColorSpace {
+    /// sRGB (identifier 0).
+    Srgb,
+    /// ITU-R BT.601 (identifier 1).
+    Bt601,
+    /// ITU-R BT.709 (identifier 2).
+    Bt709,
+    /// Adobe RGB (identifier 3).
+    AdobeRgb,
+    /// DCI-P3 (identifier 4).
+    DciP3,
+    /// NTSC (identifier 5).
+    Ntsc,
+    /// EBU (identifier 6).
+    Ebu,
+    /// Adobe Wide Gamut RGB (identifier 7).
+    AdobeWideGamutRgb,
+    /// DICOM (identifier 8).
+    Dicom,
+    /// Reserved identifier (9 or above), preserved verbatim.
+    Reserved(u8),
+}
+
+impl DisplayIdColorSpace {
+    const fn from_byte(value: u8) -> Self {
+        match value {
+            0 => Self::Srgb,
+            1 => Self::Bt601,
+            2 => Self::Bt709,
+            3 => Self::AdobeRgb,
+            4 => Self::DciP3,
+            5 => Self::Ntsc,
+            6 => Self::Ebu,
+            7 => Self::AdobeWideGamutRgb,
+            8 => Self::Dicom,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn to_byte(self) -> u8 {
+        match self {
+            Self::Srgb => 0,
+            Self::Bt601 => 1,
+            Self::Bt709 => 2,
+            Self::AdobeRgb => 3,
+            Self::DciP3 => 4,
+            Self::Ntsc => 5,
+            Self::Ebu => 6,
+            Self::AdobeWideGamutRgb => 7,
+            Self::Dicom => 8,
+            Self::Reserved(value) => value,
+        }
+    }
+}
+
+/// Primary-color definition of a DisplayID Color Characteristics Data Block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayIdColorPrimaries {
+    /// Standard color space, used when the block carries no explicit primaries.
+    ColorSpace(DisplayIdColorSpace),
+    /// Explicit primary coordinates in source order (1..=7 entries).
+    Coordinates(Vec<DisplayIdColorPoint>),
+}
+
+/// DisplayID Color Characteristics Data Block (Tag `0x02`).
+///
+/// The block revision byte carries the CIE coordinate system (bit 7), an
+/// associated Transfer Characteristics Data Block identifier (bits 6..3), and
+/// the revision number (bits 2..0, normally 1). Typed encoding emits revision
+/// number 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdColorCharacteristics {
+    /// Uses CIE 1976 coordinates when true, CIE 1931 when false (revision bit 7).
+    pub cie_1976: bool,
+    /// Associated Transfer Characteristics Data Block identifier, 0 = none (revision bits 6..3).
+    pub transfer_characteristics_id: u8,
+    /// Uses temporal color when true, spatial color when false (payload byte 0 bit 7).
+    pub temporal_color: bool,
+    /// Standard color space or explicit primaries (payload byte 0 bits 6..4).
+    pub primaries: DisplayIdColorPrimaries,
+    /// White points in source order (up to 15; payload byte 0 bits 3..0).
+    pub white_points: Vec<DisplayIdColorPoint>,
+    /// Original payload bytes.
+    pub raw: Vec<u8>,
+}
+
 /// DisplayID Dynamic Video Timing Range Limits Data Block (Tag 0x25 in 2.0, Tag 0x09 in 1.x).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayIdDynamicVideoTimingRange {
@@ -1869,6 +1969,11 @@ pub enum DisplayIdDataBlockView {
         /// Decoded display parameters.
         parameters: DisplayIdDisplayParameters,
     },
+    /// DisplayID Color Characteristics Data Block (Tag 0x02).
+    ColorCharacteristics {
+        /// Decoded color characteristics.
+        characteristics: DisplayIdColorCharacteristics,
+    },
     /// DisplayID Type I (1.x) or Type VII (2.x) detailed timings.
     DetailedTiming {
         /// Timing entries in source order.
@@ -2288,6 +2393,20 @@ pub enum ExtensionWriteError {
         /// Maximum representable value.
         maximum: u32,
     },
+    /// A DisplayID Color Characteristics field is out of its representable range.
+    InvalidDisplayIdColorCharacteristicsField {
+        /// Field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u32,
+        /// Maximum representable value.
+        maximum: u32,
+    },
+    /// A DisplayID Color Characteristics block layout cannot be encoded.
+    InvalidDisplayIdColorCharacteristicsLayout {
+        /// Description of the invalid layout.
+        reason: &'static str,
+    },
     /// A DisplayID data-block layout cannot be re-read while re-ordering.
     InvalidDisplayIdLayout {
         /// Underlying read error.
@@ -2531,6 +2650,18 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "DisplayID display interface field {field} value {value} exceeds maximum {maximum}"
             ),
+            Self::InvalidDisplayIdColorCharacteristicsField {
+                field,
+                value,
+                maximum,
+            } => write!(
+                f,
+                "DisplayID color characteristics field {field} value {value} exceeds maximum {maximum}"
+            ),
+            Self::InvalidDisplayIdColorCharacteristicsLayout { reason } => write!(
+                f,
+                "DisplayID color characteristics block is not encodable: {reason}"
+            ),
             Self::InvalidDisplayIdLayout { source } => {
                 write!(f, "DisplayID data-block layout is invalid: {source}")
             }
@@ -2589,6 +2720,9 @@ impl DisplayIdDataBlock {
             }),
             0x01 | 0x21 => Ok(DisplayIdDataBlockView::DisplayParameters {
                 parameters: decode_display_parameters(self)?,
+            }),
+            0x02 => Ok(DisplayIdDataBlockView::ColorCharacteristics {
+                characteristics: decode_color_characteristics(self)?,
             }),
             0x03 => Ok(DisplayIdDataBlockView::DetailedTiming {
                 timings: decode_detailed_timings(self, true)?,
@@ -2681,6 +2815,7 @@ impl DisplayIdDataBlockView {
         let tag = match self {
             Self::ProductIdentification { .. } => 0x00,
             Self::DisplayParameters { .. } => 0x01,
+            Self::ColorCharacteristics { .. } => 0x02,
             Self::DetailedTiming { timings } => {
                 if timings.is_empty() {
                     0x22
@@ -2782,6 +2917,91 @@ impl DisplayIdDataBlockView {
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
+                    payload,
+                })
+            }
+            Self::ColorCharacteristics { characteristics } if tag == 0x02 => {
+                if characteristics.transfer_characteristics_id > 0x0F {
+                    return Err(
+                        ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                            field: "transfer_characteristics_id",
+                            value: u32::from(characteristics.transfer_characteristics_id),
+                            maximum: 15,
+                        },
+                    );
+                }
+                if characteristics.white_points.len() > 15 {
+                    return Err(
+                        ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                            field: "white_points",
+                            value: characteristics.white_points.len() as u32,
+                            maximum: 15,
+                        },
+                    );
+                }
+                let (primary_count, points, color_space) = match &characteristics.primaries {
+                    DisplayIdColorPrimaries::ColorSpace(space) => {
+                        (0usize, &[][..], Some(space.to_byte()))
+                    }
+                    DisplayIdColorPrimaries::Coordinates(points) => {
+                        if points.is_empty() {
+                            return Err(
+                                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsLayout {
+                                    reason: "custom primaries require at least one point",
+                                },
+                            );
+                        }
+                        if points.len() > 7 {
+                            return Err(
+                                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                                    field: "primaries",
+                                    value: points.len() as u32,
+                                    maximum: 7,
+                                },
+                            );
+                        }
+                        (points.len(), points.as_slice(), None)
+                    }
+                };
+                for point in points.iter().chain(&characteristics.white_points) {
+                    for (field, value) in [("color_point.x", point.x), ("color_point.y", point.y)] {
+                        if value > 0x0FFF {
+                            return Err(
+                                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                                    field,
+                                    value: u32::from(value),
+                                    maximum: 0x0FFF,
+                                },
+                            );
+                        }
+                    }
+                }
+                let mut payload =
+                    Vec::with_capacity(2 + 3 * (points.len() + characteristics.white_points.len()));
+                payload.push(
+                    (u8::from(characteristics.temporal_color) << 7)
+                        | (((primary_count as u8) & 0x07) << 4)
+                        | ((characteristics.white_points.len() as u8) & 0x0F),
+                );
+                if let Some(space) = color_space {
+                    payload.push(space);
+                }
+                for point in points.iter().chain(&characteristics.white_points) {
+                    payload.push((point.x & 0xFF) as u8);
+                    payload.push((((point.x >> 8) & 0x0F) as u8) | (((point.y & 0x0F) as u8) << 4));
+                    payload.push((point.y >> 4) as u8);
+                }
+                if let Some(used) = color_characteristics_used_len(&characteristics.raw)
+                    && used < characteristics.raw.len()
+                {
+                    payload.extend_from_slice(&characteristics.raw[used..]);
+                }
+                check_display_id_payload_length(payload.len())?;
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: (u8::from(characteristics.cie_1976) << 7)
+                        | (characteristics.transfer_characteristics_id << 3)
+                        | 1,
                     payload,
                 })
             }
@@ -4223,6 +4443,78 @@ fn decode_type6_timings(
     Ok(timings)
 }
 
+fn color_characteristics_used_len(payload: &[u8]) -> Option<usize> {
+    let flags = *payload.first()?;
+    let num_primaries = usize::from((flags >> 4) & 0x07);
+    let num_whitepoints = usize::from(flags & 0x0F);
+    let used = 1 + usize::from(num_primaries == 0) + 3 * (num_primaries + num_whitepoints);
+    (used <= payload.len()).then_some(used)
+}
+
+fn decode_color_characteristics(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdColorCharacteristics, ExtensionError> {
+    let payload = &block.payload;
+    let Some(&flags) = payload.first() else {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: 0,
+            minimum: 1,
+            multiple: 0,
+        });
+    };
+    let temporal_color = flags & 0x80 != 0;
+    let num_primaries = usize::from((flags >> 4) & 0x07);
+    let num_whitepoints = usize::from(flags & 0x0F);
+    let mut offset = 1usize;
+    let mut color_space = None;
+    if num_primaries == 0 {
+        let Some(&space) = payload.get(1) else {
+            return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: block.tag,
+                length: payload.len(),
+                minimum: 2,
+                multiple: 0,
+            });
+        };
+        color_space = Some(DisplayIdColorSpace::from_byte(space));
+        offset = 2;
+    }
+    let needed = offset + 3 * (num_primaries + num_whitepoints);
+    if payload.len() < needed {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: payload.len(),
+            minimum: needed,
+            multiple: 0,
+        });
+    }
+    let point_at = |index: usize| DisplayIdColorPoint {
+        x: u16::from(payload[index]) | (u16::from(payload[index + 1] & 0x0F) << 8),
+        y: u16::from(payload[index + 1] >> 4) | (u16::from(payload[index + 2]) << 4),
+    };
+    let mut points = Vec::with_capacity(num_primaries);
+    for index in 0..num_primaries {
+        points.push(point_at(offset + 3 * index));
+    }
+    offset += 3 * num_primaries;
+    let mut white_points = Vec::with_capacity(num_whitepoints);
+    for index in 0..num_whitepoints {
+        white_points.push(point_at(offset + 3 * index));
+    }
+    Ok(DisplayIdColorCharacteristics {
+        cie_1976: block.revision & 0x80 != 0,
+        transfer_characteristics_id: (block.revision >> 3) & 0x0F,
+        temporal_color,
+        primaries: match color_space {
+            Some(space) => DisplayIdColorPrimaries::ColorSpace(space),
+            None => DisplayIdColorPrimaries::Coordinates(points),
+        },
+        white_points,
+        raw: payload.clone(),
+    })
+}
+
 fn decode_display_parameters(
     block: &DisplayIdDataBlock,
 ) -> Result<DisplayIdDisplayParameters, ExtensionError> {
@@ -5524,6 +5816,26 @@ impl EdidBlock {
         Ok(products)
     }
 
+    /// Read all Color Characteristics Data Blocks (Tag `0x02`).
+    pub fn display_id_color_characteristics(
+        &self,
+    ) -> Result<Vec<DisplayIdColorCharacteristics>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut characteristics = Vec::new();
+        for block in blocks {
+            if block.tag != 0x02 {
+                continue;
+            }
+            if let DisplayIdDataBlockView::ColorCharacteristics {
+                characteristics: item,
+            } = block.view()?
+            {
+                characteristics.push(item);
+            }
+        }
+        Ok(characteristics)
+    }
+
     /// Read all Tiled Display Topology blocks from DisplayID extension blocks.
     pub fn display_id_tiled_topologies(
         &self,
@@ -6175,17 +6487,19 @@ mod tests {
         CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
         CtaHdr10PlusVsvdb, CtaSpeakerAllocation, CtaVendorSpecificBlock,
         CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode, CtaY420Support,
-        DisplayIdAnalogInterfaceType, DisplayIdAspectRatio, DisplayIdContentProtection,
-        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
-        DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
-        DisplayIdDisplayDeviceData, DisplayIdDisplayInterface, DisplayIdDisplayParameters,
-        DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
-        DisplayIdInterfaceFeatures, DisplayIdInterfaceType, DisplayIdOperatingMode,
-        DisplayIdProductIdentification, DisplayIdRotationCapability, DisplayIdScanDirection,
-        DisplayIdSpreadSpectrum, DisplayIdStereo3d, DisplayIdSubpixelLayout,
-        DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics, DisplayIdTransferCurve,
-        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
-        DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
+        DisplayIdAnalogInterfaceType, DisplayIdAspectRatio, DisplayIdColorCharacteristics,
+        DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdColorSpace,
+        DisplayIdContentProtection, DisplayIdCtaVicTimings, DisplayIdDataBlock,
+        DisplayIdDataBlockView, DisplayIdDefaultOrientation, DisplayIdDetailedTiming,
+        DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData, DisplayIdDisplayInterface,
+        DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming,
+        DisplayIdHeader, DisplayIdInterfaceFeatures, DisplayIdInterfaceType,
+        DisplayIdOperatingMode, DisplayIdProductIdentification, DisplayIdRotationCapability,
+        DisplayIdScanDirection, DisplayIdSpreadSpectrum, DisplayIdStereo3d,
+        DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics,
+        DisplayIdTransferCurve, DisplayIdTypeXTiming, DisplayIdVendorSpecific,
+        DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind,
+        ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -7458,6 +7772,277 @@ mod tests {
                 .payload,
             extended
         );
+    }
+
+    #[test]
+    fn display_id_color_characteristics_roundtrip_and_edit() {
+        // Real payload from ASUS AUS25B5: rev 1, 3 primaries, 1 white point.
+        let payload = vec![
+            0x31, 0x55, 0x3A, 0x58, 0xF0, 0xE4, 0xA3, 0x60, 0x82, 0x0C, 0x01, 0x45, 0x54,
+        ];
+        let block = DisplayIdDataBlock {
+            tag: 0x02,
+            revision: 0x01,
+            payload: payload.clone(),
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::ColorCharacteristics { characteristics } = &view else {
+            panic!("expected ColorCharacteristics view");
+        };
+        assert!(!characteristics.cie_1976);
+        assert_eq!(characteristics.transfer_characteristics_id, 0);
+        assert!(!characteristics.temporal_color);
+        assert_eq!(
+            characteristics.primaries,
+            DisplayIdColorPrimaries::Coordinates(vec![
+                DisplayIdColorPoint {
+                    x: 0x0A55,
+                    y: 0x0583
+                },
+                DisplayIdColorPoint {
+                    x: 0x04F0,
+                    y: 0x0A3E
+                },
+                DisplayIdColorPoint {
+                    x: 0x0260,
+                    y: 0x00C8
+                },
+            ])
+        );
+        assert_eq!(
+            characteristics.white_points,
+            vec![DisplayIdColorPoint {
+                x: 0x0501,
+                y: 0x0544
+            }]
+        );
+        assert_eq!(characteristics.raw, payload);
+        assert_eq!(view.to_data_block().unwrap(), block);
+        assert_eq!(view.to_data_block_with_tag(0x02).unwrap(), block);
+
+        // Trailing payload bytes survive a typed round-trip.
+        let mut tailed = block.clone();
+        tailed.payload.push(0xAA);
+        assert_eq!(tailed.view().unwrap().to_data_block().unwrap(), tailed);
+
+        // Editing fields updates revision flags and payload.
+        let mut edited = characteristics.clone();
+        edited.cie_1976 = true;
+        edited.transfer_characteristics_id = 5;
+        edited.temporal_color = true;
+        edited.white_points.push(DisplayIdColorPoint {
+            x: 0x0AAA,
+            y: 0x0BBB,
+        });
+        let encoded = DisplayIdDataBlockView::ColorCharacteristics {
+            characteristics: edited.clone(),
+        }
+        .to_data_block()
+        .unwrap();
+        assert_eq!(encoded.tag, 0x02);
+        assert_eq!(encoded.revision, 0xA9);
+        assert_eq!(
+            encoded.payload,
+            vec![
+                0xB2, 0x55, 0x3A, 0x58, 0xF0, 0xE4, 0xA3, 0x60, 0x82, 0x0C, 0x01, 0x45, 0x54, 0xAA,
+                0xBA, 0xBB
+            ]
+        );
+        let DisplayIdDataBlockView::ColorCharacteristics {
+            characteristics: decoded,
+        } = encoded.view().unwrap()
+        else {
+            panic!("expected ColorCharacteristics view");
+        };
+        edited.raw = encoded.payload.clone();
+        assert_eq!(decoded, edited);
+
+        // Standard color space path (no explicit primaries) and CIE 1976 flag.
+        let standard = DisplayIdDataBlock {
+            tag: 0x02,
+            revision: 0x99,
+            payload: vec![0x80, 0x2A],
+        };
+        let DisplayIdDataBlockView::ColorCharacteristics {
+            characteristics: standard_decoded,
+        } = standard.view().unwrap()
+        else {
+            panic!("expected ColorCharacteristics view");
+        };
+        assert!(standard_decoded.cie_1976);
+        assert_eq!(standard_decoded.transfer_characteristics_id, 3);
+        assert!(standard_decoded.temporal_color);
+        assert_eq!(
+            standard_decoded.primaries,
+            DisplayIdColorPrimaries::ColorSpace(DisplayIdColorSpace::Reserved(0x2A))
+        );
+        assert!(standard_decoded.white_points.is_empty());
+        assert_eq!(standard.view().unwrap().to_data_block().unwrap(), standard);
+
+        let p3 = DisplayIdDataBlock {
+            tag: 0x02,
+            revision: 0x01,
+            payload: vec![0x00, 0x04],
+        };
+        let DisplayIdDataBlockView::ColorCharacteristics {
+            characteristics: p3_decoded,
+        } = p3.view().unwrap()
+        else {
+            panic!("expected ColorCharacteristics view");
+        };
+        assert_eq!(
+            p3_decoded.primaries,
+            DisplayIdColorPrimaries::ColorSpace(DisplayIdColorSpace::DciP3)
+        );
+        assert_eq!(p3.view().unwrap().to_data_block().unwrap(), p3);
+
+        // Accessor collects Color Characteristics blocks from a DisplayID extension.
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let items = did_block.display_id_color_characteristics().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0], *characteristics);
+    }
+
+    #[test]
+    fn display_id_color_characteristics_errors() {
+        let block = |payload: Vec<u8>| DisplayIdDataBlock {
+            tag: 0x02,
+            revision: 0x01,
+            payload,
+        };
+        assert!(matches!(
+            block(vec![]).view(),
+            Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: 0x02,
+                length: 0,
+                minimum: 1,
+                multiple: 0,
+            })
+        ));
+        assert!(matches!(
+            block(vec![0x00]).view(),
+            Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: 0x02,
+                length: 1,
+                minimum: 2,
+                multiple: 0,
+            })
+        ));
+        assert!(matches!(
+            block(vec![0x30, 0x00, 0x00]).view(),
+            Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: 0x02,
+                length: 3,
+                minimum: 10,
+                multiple: 0,
+            })
+        ));
+        assert!(matches!(
+            block(vec![0x01, 0x00, 0x00, 0x00]).view(),
+            Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                tag: 0x02,
+                length: 4,
+                minimum: 5,
+                multiple: 0,
+            })
+        ));
+
+        let base = DisplayIdColorCharacteristics {
+            cie_1976: false,
+            transfer_characteristics_id: 0,
+            temporal_color: false,
+            primaries: DisplayIdColorPrimaries::Coordinates(vec![DisplayIdColorPoint {
+                x: 0x501,
+                y: 0x544,
+            }]),
+            white_points: vec![],
+            raw: vec![0x10, 0x01, 0x45, 0x54],
+        };
+        let encode = |characteristics: DisplayIdColorCharacteristics| {
+            DisplayIdDataBlockView::ColorCharacteristics { characteristics }.to_data_block()
+        };
+        let mut bad = base.clone();
+        bad.transfer_characteristics_id = 16;
+        assert!(matches!(
+            encode(bad),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                    field: "transfer_characteristics_id",
+                    value: 16,
+                    maximum: 15,
+                }
+            )
+        ));
+        let mut bad = base.clone();
+        bad.primaries = DisplayIdColorPrimaries::Coordinates(vec![]);
+        assert!(matches!(
+            encode(bad),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsLayout {
+                    reason: "custom primaries require at least one point",
+                }
+            )
+        ));
+        let mut bad = base.clone();
+        bad.primaries =
+            DisplayIdColorPrimaries::Coordinates(vec![DisplayIdColorPoint { x: 0, y: 0 }; 8]);
+        assert!(matches!(
+            encode(bad),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                    field: "primaries",
+                    value: 8,
+                    maximum: 7,
+                }
+            )
+        ));
+        let mut bad = base.clone();
+        bad.white_points = vec![DisplayIdColorPoint { x: 0, y: 0 }; 16];
+        assert!(matches!(
+            encode(bad),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                    field: "white_points",
+                    value: 16,
+                    maximum: 15,
+                }
+            )
+        ));
+        let mut bad = base.clone();
+        bad.white_points = vec![DisplayIdColorPoint { x: 0x1000, y: 0 }];
+        assert!(matches!(
+            encode(bad),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                    field: "color_point.x",
+                    value: 4096,
+                    maximum: 4095,
+                }
+            )
+        ));
+        let mut bad = base.clone();
+        bad.white_points = vec![DisplayIdColorPoint { x: 0, y: 0x1000 }];
+        assert!(matches!(
+            encode(bad),
+            Err(
+                ExtensionWriteError::InvalidDisplayIdColorCharacteristicsField {
+                    field: "color_point.y",
+                    value: 4096,
+                    maximum: 4095,
+                }
+            )
+        ));
+        let mut long = base;
+        long.raw.extend_from_slice(&[0u8; 118]);
+        assert!(matches!(
+            encode(long),
+            Err(ExtensionWriteError::DisplayIdPayloadTooLong {
+                length: 122,
+                maximum: 121,
+            })
+        ));
     }
 
     #[test]

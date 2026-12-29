@@ -8,6 +8,13 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- DisplayID Color Characteristics Data Blocks (tag `0x02`):
+  `DisplayIdColorCharacteristics` with the CIE 1931/1976 flag, associated
+  transfer-characteristics identifier, temporal/spatial flag, standard color
+  space or explicit 12-bit primary coordinates, and white points; the
+  `display_id_color_characteristics` accessor and a typed encoder that
+  preserves trailing payload bytes. The ASUS AUS25B5 fixture now asserts its
+  `0x02` block.
 - CTA-861 Vendor-Specific Video Data Blocks (extended tag `0x01`):
   `CtaVendorSpecificVideoBlock` with a verbatim OUI/payload fallback, typed
   Dolby Vision VSVDB versions 0-2 (HDR flags, primaries, PQ/luminance ranges,
