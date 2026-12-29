@@ -1895,6 +1895,60 @@ impl DisplayIdDisplayInterface {
     }
 }
 
+/// DisplayID Brightness Luminance Range Data Block (Tag `0x2E`, 6 payload bytes).
+///
+/// The payload holds three little-endian 16-bit IEEE 754 binary16
+/// (half-precision) values in cd/m²: minimum SDR luminance (full coverage),
+/// maximum suggested SDR luminance (full coverage), and maximum boost SDR
+/// luminance. Bit patterns are stored verbatim so reserved or non-finite
+/// values round-trip; the `*_nits` methods return `None` for negative,
+/// infinite, or NaN patterns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdBrightnessLuminanceRange {
+    /// Minimum SDR luminance (full coverage), half-precision bits (bytes 0..2).
+    pub minimum_sdr_luminance: u16,
+    /// Maximum suggested SDR luminance (full coverage), half-precision bits (bytes 2..4).
+    pub maximum_suggested_sdr_luminance: u16,
+    /// Maximum boost SDR luminance, half-precision bits (bytes 4..6).
+    pub maximum_boost_sdr_luminance: u16,
+}
+
+impl DisplayIdBrightnessLuminanceRange {
+    /// Minimum SDR luminance (full coverage) in cd/m², or `None` for negative,
+    /// infinite, or NaN half-float patterns.
+    #[must_use]
+    pub fn minimum_sdr_luminance_nits(&self) -> Option<f32> {
+        display_id_half_to_f32(self.minimum_sdr_luminance)
+    }
+
+    /// Maximum suggested SDR luminance (full coverage) in cd/m², or `None` for
+    /// negative, infinite, or NaN half-float patterns.
+    #[must_use]
+    pub fn maximum_suggested_sdr_luminance_nits(&self) -> Option<f32> {
+        display_id_half_to_f32(self.maximum_suggested_sdr_luminance)
+    }
+
+    /// Maximum boost SDR luminance in cd/m², or `None` for negative, infinite,
+    /// or NaN half-float patterns.
+    #[must_use]
+    pub fn maximum_boost_sdr_luminance_nits(&self) -> Option<f32> {
+        display_id_half_to_f32(self.maximum_boost_sdr_luminance)
+    }
+}
+
+fn display_id_half_to_f32(bits: u16) -> Option<f32> {
+    let exponent = (bits >> 10) & 0x1F;
+    if bits & 0x8000 != 0 || exponent == 0x1F {
+        return None;
+    }
+    let fraction = bits & 0x03FF;
+    if exponent == 0 {
+        Some(f32::from(fraction) * 2f32.powi(-24))
+    } else {
+        Some((1.0 + f32::from(fraction) / 1024.0) * 2f32.powi(i32::from(exponent) - 15))
+    }
+}
+
 /// One DisplayID Adaptive Sync Data Block descriptor (tag `0x2B`).
 ///
 /// Each descriptor stores fixed refresh-rate bounds and the maximum
@@ -2068,6 +2122,11 @@ pub enum DisplayIdDataBlockView {
     DisplayInterface {
         /// Decoded interface type, version, bit depths, and protection fields.
         interface: DisplayIdDisplayInterface,
+    },
+    /// DisplayID Brightness Luminance Range Data Block (Tag 0x2E).
+    BrightnessLuminanceRange {
+        /// Decoded half-precision luminance range.
+        range: DisplayIdBrightnessLuminanceRange,
     },
     /// DisplayID Type VIII enumerated timing codes (Tag 0x23).
     EnumeratedTiming {
@@ -2789,6 +2848,9 @@ impl DisplayIdDataBlock {
             0x0E => Ok(DisplayIdDataBlockView::TransferCharacteristics {
                 characteristics: decode_transfer_characteristics(self)?,
             }),
+            0x2E => Ok(DisplayIdDataBlockView::BrightnessLuminanceRange {
+                range: decode_brightness_luminance_range(self)?,
+            }),
             0x12 | 0x28 => Ok(DisplayIdDataBlockView::TiledDisplayTopology {
                 topology: decode_tiled_display_topology(self)?,
             }),
@@ -2844,6 +2906,7 @@ impl DisplayIdDataBlockView {
             Self::DisplayDeviceData { .. } => 0x0C,
             Self::InterfacePowerSequencing { .. } => 0x0D,
             Self::TransferCharacteristics { .. } => 0x0E,
+            Self::BrightnessLuminanceRange { .. } => 0x2E,
             Self::EnumeratedTiming { .. } => 0x23,
             Self::DynamicVideoTimingRange { .. } => 0x25,
             Self::VideoTimingRange1x { .. } => 0x09,
@@ -3774,6 +3837,17 @@ impl DisplayIdDataBlockView {
                     sequencing.t5_min_units_10ms,
                     sequencing.t6_min_units_10ms,
                 ];
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::BrightnessLuminanceRange { range } if tag == 0x2E => {
+                let mut payload = Vec::with_capacity(6);
+                payload.extend_from_slice(&range.minimum_sdr_luminance.to_le_bytes());
+                payload.extend_from_slice(&range.maximum_suggested_sdr_luminance.to_le_bytes());
+                payload.extend_from_slice(&range.maximum_boost_sdr_luminance.to_le_bytes());
                 Ok(DisplayIdDataBlock {
                     tag,
                     revision: 0,
@@ -4935,6 +5009,22 @@ fn decode_display_device_data(
     })
 }
 
+fn decode_brightness_luminance_range(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdBrightnessLuminanceRange, ExtensionError> {
+    if block.payload.len() != 6 {
+        return Err(ExtensionError::InvalidDisplayIdBrightnessLuminanceLength {
+            length: block.payload.len(),
+        });
+    }
+    let bytes = &block.payload;
+    Ok(DisplayIdBrightnessLuminanceRange {
+        minimum_sdr_luminance: u16::from_le_bytes([bytes[0], bytes[1]]),
+        maximum_suggested_sdr_luminance: u16::from_le_bytes([bytes[2], bytes[3]]),
+        maximum_boost_sdr_luminance: u16::from_le_bytes([bytes[4], bytes[5]]),
+    })
+}
+
 fn decode_interface_power_sequencing(
     block: &DisplayIdDataBlock,
 ) -> Result<DisplayIdInterfacePowerSequencing, ExtensionError> {
@@ -5210,6 +5300,11 @@ pub enum ExtensionError {
         /// Actual payload length.
         length: usize,
     },
+    /// A DisplayID Brightness Luminance Range payload is not exactly 6 bytes.
+    InvalidDisplayIdBrightnessLuminanceLength {
+        /// Actual payload length.
+        length: usize,
+    },
     /// A DisplayID Adaptive Sync refresh-rate range is invalid (zero or min > max).
     InvalidDisplayIdAdaptiveSyncRange {
         /// Minimum refresh rate in Hz.
@@ -5392,6 +5487,10 @@ impl std::fmt::Display for ExtensionError {
             Self::InvalidDisplayIdDisplayInterfaceLength { length } => write!(
                 f,
                 "DisplayID Display Interface payload length {length} is not 10 bytes"
+            ),
+            Self::InvalidDisplayIdBrightnessLuminanceLength { length } => write!(
+                f,
+                "DisplayID Brightness Luminance Range payload length {length} is not 6 bytes"
             ),
             Self::InvalidDisplayIdAdaptiveSyncRange {
                 min_refresh_hz,
@@ -5999,6 +6098,23 @@ impl EdidBlock {
         Ok(characteristics)
     }
 
+    /// Read all Brightness Luminance Range Data Blocks (Tag `0x2E`).
+    pub fn display_id_brightness_luminance_ranges(
+        &self,
+    ) -> Result<Vec<DisplayIdBrightnessLuminanceRange>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut ranges = Vec::new();
+        for block in blocks {
+            if block.tag != 0x2E {
+                continue;
+            }
+            if let DisplayIdDataBlockView::BrightnessLuminanceRange { range } = block.view()? {
+                ranges.push(range);
+            }
+        }
+        Ok(ranges)
+    }
+
     /// Read detailed timings from this DisplayID extension block.
     pub fn display_id_detailed_timings(
         &self,
@@ -6487,19 +6603,19 @@ mod tests {
         CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
         CtaHdr10PlusVsvdb, CtaSpeakerAllocation, CtaVendorSpecificBlock,
         CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode, CtaY420Support,
-        DisplayIdAnalogInterfaceType, DisplayIdAspectRatio, DisplayIdColorCharacteristics,
-        DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdColorSpace,
-        DisplayIdContentProtection, DisplayIdCtaVicTimings, DisplayIdDataBlock,
-        DisplayIdDataBlockView, DisplayIdDefaultOrientation, DisplayIdDetailedTiming,
-        DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData, DisplayIdDisplayInterface,
-        DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming,
-        DisplayIdHeader, DisplayIdInterfaceFeatures, DisplayIdInterfaceType,
-        DisplayIdOperatingMode, DisplayIdProductIdentification, DisplayIdRotationCapability,
-        DisplayIdScanDirection, DisplayIdSpreadSpectrum, DisplayIdStereo3d,
-        DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics,
-        DisplayIdTransferCurve, DisplayIdTypeXTiming, DisplayIdVendorSpecific,
-        DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind,
-        ExtensionWriteError,
+        DisplayIdAnalogInterfaceType, DisplayIdAspectRatio, DisplayIdBrightnessLuminanceRange,
+        DisplayIdColorCharacteristics, DisplayIdColorPoint, DisplayIdColorPrimaries,
+        DisplayIdColorSpace, DisplayIdContentProtection, DisplayIdCtaVicTimings,
+        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdDefaultOrientation,
+        DisplayIdDetailedTiming, DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData,
+        DisplayIdDisplayInterface, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
+        DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
+        DisplayIdInterfaceType, DisplayIdOperatingMode, DisplayIdProductIdentification,
+        DisplayIdRotationCapability, DisplayIdScanDirection, DisplayIdSpreadSpectrum,
+        DisplayIdStereo3d, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
+        DisplayIdTransferCharacteristics, DisplayIdTransferCurve, DisplayIdTypeXTiming,
+        DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation,
+        ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -7772,6 +7888,98 @@ mod tests {
                 .payload,
             extended
         );
+    }
+
+    #[test]
+    fn display_id_brightness_luminance_range_roundtrip_and_errors() {
+        // Real payload from Samsung SDC4206.
+        let block = DisplayIdDataBlock {
+            tag: 0x2E,
+            revision: 0,
+            payload: vec![0x18, 0x10, 0xD0, 0x5F, 0x4C, 0x64],
+        };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::BrightnessLuminanceRange { range } = &view else {
+            panic!("expected BrightnessLuminanceRange view");
+        };
+        assert_eq!(range.minimum_sdr_luminance, 0x1018);
+        assert_eq!(range.maximum_suggested_sdr_luminance, 0x5FD0);
+        assert_eq!(range.maximum_boost_sdr_luminance, 0x644C);
+        let min = range.minimum_sdr_luminance_nits().unwrap();
+        assert!((min - 0.000_499_725_34).abs() < 1e-9, "min = {min}");
+        assert_eq!(range.maximum_suggested_sdr_luminance_nits(), Some(500.0));
+        assert_eq!(range.maximum_boost_sdr_luminance_nits(), Some(1100.0));
+        assert_eq!(view.to_data_block().unwrap(), block);
+        assert_eq!(view.to_data_block_with_tag(0x2E).unwrap(), block);
+
+        // Editing writes the three little-endian half-float values.
+        let edited = DisplayIdBrightnessLuminanceRange {
+            minimum_sdr_luminance: 0x3C00,           // 1.0
+            maximum_suggested_sdr_luminance: 0x4000, // 2.0
+            maximum_boost_sdr_luminance: 0x5640,     // 100.0
+        };
+        let encoded = DisplayIdDataBlockView::BrightnessLuminanceRange {
+            range: edited.clone(),
+        }
+        .to_data_block()
+        .unwrap();
+        assert_eq!(encoded.tag, 0x2E);
+        assert_eq!(encoded.revision, 0);
+        assert_eq!(encoded.payload, vec![0x00, 0x3C, 0x00, 0x40, 0x40, 0x56]);
+        let DisplayIdDataBlockView::BrightnessLuminanceRange { range: decoded } =
+            encoded.view().unwrap()
+        else {
+            panic!("expected BrightnessLuminanceRange view");
+        };
+        assert_eq!(decoded, edited);
+        assert_eq!(decoded.minimum_sdr_luminance_nits(), Some(1.0));
+        assert_eq!(decoded.maximum_suggested_sdr_luminance_nits(), Some(2.0));
+        assert_eq!(decoded.maximum_boost_sdr_luminance_nits(), Some(100.0));
+
+        // Reserved and non-finite patterns round-trip verbatim.
+        let reserved = DisplayIdBrightnessLuminanceRange {
+            minimum_sdr_luminance: 0x8000,
+            maximum_suggested_sdr_luminance: 0x7C00,
+            maximum_boost_sdr_luminance: 0x7E00,
+        };
+        assert_eq!(reserved.minimum_sdr_luminance_nits(), None);
+        assert_eq!(reserved.maximum_suggested_sdr_luminance_nits(), None);
+        assert_eq!(reserved.maximum_boost_sdr_luminance_nits(), None);
+        let encoded = DisplayIdDataBlockView::BrightnessLuminanceRange {
+            range: reserved.clone(),
+        }
+        .to_data_block()
+        .unwrap();
+        let DisplayIdDataBlockView::BrightnessLuminanceRange { range: decoded } =
+            encoded.view().unwrap()
+        else {
+            panic!("expected BrightnessLuminanceRange view");
+        };
+        assert_eq!(decoded, reserved);
+
+        // Wrong payload lengths are rejected.
+        for payload in [vec![], vec![0u8; 5], vec![0u8; 7]] {
+            let length = payload.len();
+            assert!(matches!(
+                DisplayIdDataBlock {
+                    tag: 0x2E,
+                    revision: 0,
+                    payload,
+                }
+                .view(),
+                Err(ExtensionError::InvalidDisplayIdBrightnessLuminanceLength {
+                    length: actual,
+                }) if actual == length
+            ));
+        }
+
+        // Accessor collects the block from a DisplayID extension.
+        let did_block =
+            EdidBlock::from_display_id_data_blocks(0x13, 3, 0, std::slice::from_ref(&block))
+                .unwrap();
+        let ranges = did_block.display_id_brightness_luminance_ranges().unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], *range);
     }
 
     #[test]

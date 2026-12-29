@@ -8,6 +8,11 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- DisplayID Brightness Luminance Range Data Blocks (tag `0x2E`):
+  `DisplayIdBrightnessLuminanceRange` with the three IEEE 754 binary16
+  luminance fields, cd/m² conversion helpers, the
+  `display_id_brightness_luminance_ranges` accessor, and a typed encoder.
+  The Samsung SDC4206 fixture now asserts its `0x2E` block.
 - DisplayID Color Characteristics Data Blocks (tag `0x02`):
   `DisplayIdColorCharacteristics` with the CIE 1931/1976 flag, associated
   transfer-characteristics identifier, temporal/spatial flag, standard color

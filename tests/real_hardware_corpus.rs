@@ -461,6 +461,42 @@ fn asus_color_characteristics_is_typed() {
 }
 
 #[test]
+fn sdc4206_brightness_luminance_range_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-sdc4206-d31d4b48498f.bin")).unwrap();
+    let ranges: Vec<_> = edid
+        .extensions
+        .iter()
+        .flat_map(|extension| {
+            extension
+                .display_id_brightness_luminance_ranges()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(ranges.len(), 1);
+    let range = &ranges[0];
+    assert_eq!(range.minimum_sdr_luminance, 0x1018);
+    assert_eq!(range.maximum_suggested_sdr_luminance, 0x5FD0);
+    assert_eq!(range.maximum_boost_sdr_luminance, 0x644C);
+    let min = range.minimum_sdr_luminance_nits().unwrap();
+    assert!((min - 0.000_499_725_34).abs() < 1e-9, "min = {min}");
+    assert_eq!(range.maximum_suggested_sdr_luminance_nits(), Some(500.0));
+    assert_eq!(range.maximum_boost_sdr_luminance_nits(), Some(1100.0));
+
+    let display_id = edid
+        .extensions
+        .iter()
+        .find(|extension| extension.display_id_data_blocks().is_ok())
+        .unwrap();
+    let block = display_id
+        .display_id_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.tag == 0x2E)
+        .unwrap();
+    assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
+}
+
+#[test]
 fn real_hardware_corpus_derivatives_fail_deterministically() {
     for case in CORPUS {
         let bytes = load(case.file);

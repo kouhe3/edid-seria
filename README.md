@@ -45,7 +45,8 @@ CRU-style display override tools.
    detailed timings, Type X formula timings, VESA DMT and CTA VIC timing
    bitmaps, vendor-specific blocks, Display Device Data, Display Interface,
    Interface Power Sequencing, Transfer Characteristics, Adaptive Sync,
-   ContainerID, embedded CTA, and unknown raw blocks;
+   ContainerID, Brightness Luminance Range, embedded CTA, and unknown raw
+   blocks;
    `DisplayIdDataBlock::encode` remains the raw block writer.
  - **High-level display inspection** — convenient `Edid` helpers (`monitor_name()`, `serial_number()`, `preferred_timing()`, `all_detailed_timings()`) that aggregate Base and CTA extension descriptors.
  - **Modeline and Hex interoperability** — X11/xrandr Modeline string formatting and
