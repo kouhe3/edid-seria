@@ -439,6 +439,202 @@ impl CtaVendorSpecificBlock {
     }
 }
 
+/// CIE chromaticity coordinates stored as fractions of 4096.
+///
+/// Dolby Vision version 1 and 2 VSVDBs encode primaries on a 1/256 grid; those
+/// values are scaled by 16 so every version shares the 1/4096 representation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaDolbyVisionChromaticity {
+    /// CIE x coordinate (numerator over 4096).
+    pub x: u16,
+    /// CIE y coordinate (numerator over 4096).
+    pub y: u16,
+}
+
+/// Dolby Vision interface selection (VSVDB version 2, byte 2 bits 1..0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaDolbyVisionInterface {
+    /// Low-Latency.
+    LowLatency,
+    /// Low-Latency + Low-Latency-HDMI.
+    LowLatencyHdmi,
+    /// Standard + Low-Latency.
+    StandardLowLatency,
+    /// Standard + Low-Latency + Low-Latency-HDMI.
+    StandardLowLatencyHdmi,
+}
+
+impl CtaDolbyVisionInterface {
+    const fn from_code(code: u8) -> Self {
+        match code & 0x03 {
+            0 => Self::LowLatency,
+            1 => Self::LowLatencyHdmi,
+            2 => Self::StandardLowLatency,
+            _ => Self::StandardLowLatencyHdmi,
+        }
+    }
+
+    const fn to_code(self) -> u8 {
+        match self {
+            Self::LowLatency => 0,
+            Self::LowLatencyHdmi => 1,
+            Self::StandardLowLatency => 2,
+            Self::StandardLowLatencyHdmi => 3,
+        }
+    }
+}
+
+/// Dolby Vision 10/12-bit 4:4:4 support (VSVDB version 2, byte 3 bit 0 and byte 4 bit 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaDolbyVisionDeepColor {
+    /// 10-bit and 12-bit 4:4:4 not supported.
+    NotSupported,
+    /// 10-bit 4:4:4 supported.
+    Bit10,
+    /// 12-bit 4:4:4 supported.
+    Bit12,
+    /// Reserved code, preserved verbatim.
+    Reserved,
+}
+
+/// Dolby Vision VSVDB version 0 (IEEE OUI 00-D0-46, wire bytes `46-D0-00`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaDolbyVisionV0 {
+    /// Supports YUV 4:2:2 12-bit (byte 0 bit 0).
+    pub supports_yuv422_12bit: bool,
+    /// Supports 2160p60 (byte 0 bit 1).
+    pub supports_2160p60: bool,
+    /// Supports global dimming (byte 0 bit 2).
+    pub supports_global_dimming: bool,
+    /// Red primary (4x 12-bit coordinates, numerator over 4096).
+    pub red: CtaDolbyVisionChromaticity,
+    /// Green primary.
+    pub green: CtaDolbyVisionChromaticity,
+    /// Blue primary.
+    pub blue: CtaDolbyVisionChromaticity,
+    /// White point.
+    pub white: CtaDolbyVisionChromaticity,
+    /// Target minimum PQ code (12-bit).
+    pub target_min_pq: u16,
+    /// Target maximum PQ code (12-bit).
+    pub target_max_pq: u16,
+    /// DM major version (byte 16 high nibble).
+    pub dm_version_major: u8,
+    /// DM minor version (byte 16 low nibble).
+    pub dm_version_minor: u8,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
+/// Dolby Vision VSVDB version 1 (IEEE OUI 00-D0-46, wire bytes `46-D0-00`).
+///
+/// When the vendor payload is exactly 10 bytes (block payload 14 bytes),
+/// primaries are six 8-bit fractions at vendor bytes 4..10. Otherwise the
+/// packed "unique primaries" layout in vendor bytes 3..7 is used. Both are
+/// normalized to the 1/4096 [`CtaDolbyVisionChromaticity`] grid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaDolbyVisionV1 {
+    /// Supports YUV 4:2:2 12-bit (byte 0 bit 0).
+    pub supports_yuv422_12bit: bool,
+    /// Supports 2160p60 (byte 0 bit 1).
+    pub supports_2160p60: bool,
+    /// Supports global dimming (byte 1 bit 0).
+    pub supports_global_dimming: bool,
+    /// Dolby Vision DM major version (2 + 3-bit encoded code, range 2..=9).
+    pub dm_version: u8,
+    /// Uses P3-D65 colorimetry when true, ITU-R BT.709 otherwise (byte 2 bit 0).
+    pub p3d65_colorimetry: bool,
+    /// Standard + Low Latency when true, only Standard otherwise (byte 3 bit 0).
+    pub supports_low_latency: bool,
+    /// Target minimum luminance code (7-bit; cd/m² = (code / 127)^2).
+    pub target_min_luminance_code: u8,
+    /// Target maximum luminance code (7-bit; cd/m² = 100 + code * 50).
+    pub target_max_luminance_code: u8,
+    /// Red primary.
+    pub red: CtaDolbyVisionChromaticity,
+    /// Green primary.
+    pub green: CtaDolbyVisionChromaticity,
+    /// Blue primary.
+    pub blue: CtaDolbyVisionChromaticity,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
+/// Dolby Vision VSVDB version 2 (IEEE OUI 00-D0-46, wire bytes `46-D0-00`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaDolbyVisionV2 {
+    /// Supports YUV 4:2:2 12-bit (byte 0 bit 0).
+    pub supports_yuv422_12bit: bool,
+    /// Supports Backlight Control (byte 0 bit 1).
+    pub supports_backlight_control: bool,
+    /// Supports global dimming (byte 1 bit 2).
+    pub supports_global_dimming: bool,
+    /// Dolby Vision DM major version (2 + 3-bit encoded code, range 2..=9).
+    pub dm_version: u8,
+    /// Backlight minimum luminance in cd/m² (25, 50, 75, or 100).
+    pub backlight_min_luminance_nits: u8,
+    /// Interface selection (byte 2 bits 1..0).
+    pub interface: CtaDolbyVisionInterface,
+    /// 10/12-bit 4:4:4 support (byte 3 bit 0 and byte 4 bit 0).
+    pub deep_color_444: CtaDolbyVisionDeepColor,
+    /// Target minimum PQ code (20 * 5-bit field, range 0..=620).
+    pub target_min_pq: u16,
+    /// Target maximum PQ code (2055 + 65 * 5-bit field, range 2055..=4070).
+    pub target_max_pq: u16,
+    /// Red primary.
+    pub red: CtaDolbyVisionChromaticity,
+    /// Green primary.
+    pub green: CtaDolbyVisionChromaticity,
+    /// Blue primary.
+    pub blue: CtaDolbyVisionChromaticity,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
+/// Decoded Dolby Vision VSVDB payloads (IEEE OUI 00-D0-46).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CtaDolbyVisionVsvdb {
+    /// Version 0.
+    V0(CtaDolbyVisionV0),
+    /// Version 1.
+    V1(CtaDolbyVisionV1),
+    /// Version 2.
+    V2(CtaDolbyVisionV2),
+}
+
+/// HDR10+ VSVDB (IEEE OUI 90-84-8B, wire bytes `8B-84-90`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaHdr10PlusVsvdb {
+    /// Application version (byte 0 bits 1..0).
+    pub application_version: u8,
+    /// Full-frame peak luminance index (byte 0 bits 3..2).
+    pub full_frame_peak_luminance_index: u8,
+    /// Peak luminance index (byte 0 bits 7..4).
+    pub peak_luminance_index: u8,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
+/// A CTA Vendor-Specific Video Data Block (extended tag `0x01`).
+///
+/// OUI bytes are kept in wire order. Dolby Vision versions 0..=2 and HDR10+
+/// are decoded into typed fields; any other vendor OUI, and Dolby Vision
+/// versions above 2, keep the OUI and vendor payload verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CtaVendorSpecificVideoBlock {
+    /// Dolby Vision VSVDB (IEEE OUI `00-D0-46`).
+    DolbyVision(CtaDolbyVisionVsvdb),
+    /// HDR10+ VSVDB (IEEE OUI `90-84-8B`).
+    Hdr10Plus(CtaHdr10PlusVsvdb),
+    /// Any other vendor-specific video block.
+    Other {
+        /// IEEE OUI bytes exactly as stored in the block.
+        oui: [u8; 3],
+        /// Vendor payload bytes after the 3-byte OUI.
+        payload: Vec<u8>,
+    },
+}
+
 /// Typed read-only views for CTA data blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CtaDataBlockView {
@@ -471,6 +667,8 @@ pub enum CtaDataBlockView {
 pub enum CtaExtendedDataBlockView {
     /// Video Capability Data Block, extended tag 0x00.
     VideoCapability(CtaVideoCapability),
+    /// Vendor-Specific Video Data Block, extended tag 0x01.
+    VendorSpecificVideo(CtaVendorSpecificVideoBlock),
     /// Colorimetry Data Block, extended tag 0x05.
     Colorimetry(CtaColorimetry),
     /// CTA-861 HDR Static Metadata Data Block, extended tag 0x06.
@@ -758,6 +956,427 @@ fn write_vendor_rate(
     }
     Ok(())
 }
+
+const CTA_EXT_VENDOR_SPECIFIC_VIDEO: u8 = 0x01;
+const DOLBY_VISION_OUI: [u8; 3] = [0x46, 0xD0, 0x00];
+const HDR10_PLUS_OUI: [u8; 3] = [0x8B, 0x84, 0x90];
+
+fn vendor_specific_video_payload_template(
+    raw: &[u8],
+    expected_oui: [u8; 3],
+    minimum_payload: usize,
+) -> Result<Vec<u8>, ExtensionWriteError> {
+    if raw.first().copied() != Some(CTA_EXT_VENDOR_SPECIFIC_VIDEO) {
+        return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+            expected_tag: CTA_EXT_VENDOR_SPECIFIC_VIDEO,
+            actual_tag: raw.first().copied(),
+            length: raw.len(),
+        });
+    }
+    if raw.len() < 4 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: 4,
+        });
+    }
+    let actual_oui = [raw[1], raw[2], raw[3]];
+    if actual_oui != expected_oui {
+        return Err(ExtensionWriteError::InvalidCtaVendorOui {
+            expected: expected_oui,
+            actual: actual_oui,
+        });
+    }
+    if raw.len() < minimum_payload {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: minimum_payload,
+        });
+    }
+    Ok(raw.to_vec())
+}
+
+fn decode_dolby_vision_chromaticity(lo: u8, hi_x: u8, hi_y: u8) -> CtaDolbyVisionChromaticity {
+    CtaDolbyVisionChromaticity {
+        x: u16::from(lo >> 4) | (u16::from(hi_x) << 4),
+        y: u16::from(lo & 0x0F) | (u16::from(hi_y) << 4),
+    }
+}
+
+fn decode_dolby_vision_v0(payload: &[u8]) -> Result<CtaDolbyVisionV0, ExtensionError> {
+    if payload.len() < 21 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_VENDOR_SPECIFIC_VIDEO,
+            length: payload.len(),
+            minimum: 21,
+        });
+    }
+    let x = &payload[4..];
+    let b0 = x[0];
+    Ok(CtaDolbyVisionV0 {
+        supports_yuv422_12bit: b0 & 0x01 != 0,
+        supports_2160p60: b0 & 0x02 != 0,
+        supports_global_dimming: b0 & 0x04 != 0,
+        red: decode_dolby_vision_chromaticity(x[1], x[2], x[3]),
+        green: decode_dolby_vision_chromaticity(x[4], x[5], x[6]),
+        blue: decode_dolby_vision_chromaticity(x[7], x[8], x[9]),
+        white: decode_dolby_vision_chromaticity(x[10], x[11], x[12]),
+        target_min_pq: (u16::from(x[14]) << 4) | u16::from(x[13] >> 4),
+        target_max_pq: (u16::from(x[15]) << 4) | u16::from(x[13] & 0x0F),
+        dm_version_major: x[16] >> 4,
+        dm_version_minor: x[16] & 0x0F,
+        raw: payload.to_vec(),
+    })
+}
+
+fn decode_dolby_vision_v1(payload: &[u8]) -> Result<CtaDolbyVisionV1, ExtensionError> {
+    if payload.len() < 11 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_VENDOR_SPECIFIC_VIDEO,
+            length: payload.len(),
+            minimum: 11,
+        });
+    }
+    let x = &payload[4..];
+    let b0 = x[0];
+    let (red, green, blue) = if x.len() == 10 {
+        let direct = |xi: u8, yi: u8| CtaDolbyVisionChromaticity {
+            x: u16::from(xi) * 16,
+            y: u16::from(yi) * 16,
+        };
+        (direct(x[4], x[5]), direct(x[6], x[7]), direct(x[8], x[9]))
+    } else {
+        let rx = 160 + u16::from(x[6] >> 3);
+        let ry = 64 + u16::from(((x[6] & 0x07) << 2) | (x[4] & 0x01) | ((x[5] & 0x01) << 1));
+        let gx = u16::from(x[4] >> 1);
+        let gy = 128 + u16::from(x[5] >> 1);
+        let bx = 32 + u16::from(x[3] >> 5);
+        let by = 8 + u16::from((x[3] >> 2) & 0x07);
+        (
+            CtaDolbyVisionChromaticity {
+                x: rx * 16,
+                y: ry * 16,
+            },
+            CtaDolbyVisionChromaticity {
+                x: gx * 16,
+                y: gy * 16,
+            },
+            CtaDolbyVisionChromaticity {
+                x: bx * 16,
+                y: by * 16,
+            },
+        )
+    };
+    Ok(CtaDolbyVisionV1 {
+        supports_yuv422_12bit: b0 & 0x01 != 0,
+        supports_2160p60: b0 & 0x02 != 0,
+        dm_version: ((b0 >> 2) & 0x07) + 2,
+        supports_global_dimming: x[1] & 0x01 != 0,
+        target_max_luminance_code: x[1] >> 1,
+        p3d65_colorimetry: x[2] & 0x01 != 0,
+        target_min_luminance_code: x[2] >> 1,
+        supports_low_latency: x[3] & 0x01 != 0,
+        red,
+        green,
+        blue,
+        raw: payload.to_vec(),
+    })
+}
+
+fn decode_dolby_vision_v2(payload: &[u8]) -> Result<CtaDolbyVisionV2, ExtensionError> {
+    if payload.len() < 11 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_VENDOR_SPECIFIC_VIDEO,
+            length: payload.len(),
+            minimum: 11,
+        });
+    }
+    let x = &payload[4..];
+    let (b0, b1, b2, b3, b4, b5, b6) = (x[0], x[1], x[2], x[3], x[4], x[5], x[6]);
+    let deep_color_444 = match ((b3 & 0x01) << 1) | (b4 & 0x01) {
+        0 => CtaDolbyVisionDeepColor::NotSupported,
+        1 => CtaDolbyVisionDeepColor::Bit10,
+        2 => CtaDolbyVisionDeepColor::Bit12,
+        _ => CtaDolbyVisionDeepColor::Reserved,
+    };
+    Ok(CtaDolbyVisionV2 {
+        supports_yuv422_12bit: b0 & 0x01 != 0,
+        supports_backlight_control: b0 & 0x02 != 0,
+        dm_version: ((b0 >> 2) & 0x07) + 2,
+        supports_global_dimming: b1 & 0x04 != 0,
+        backlight_min_luminance_nits: 25 + (b1 & 0x03) * 25,
+        interface: CtaDolbyVisionInterface::from_code(b2),
+        target_min_pq: 20 * u16::from(b1 >> 3),
+        target_max_pq: 2055 + 65 * u16::from(b2 >> 3),
+        deep_color_444,
+        red: CtaDolbyVisionChromaticity {
+            x: (160 + u16::from(b5 >> 3)) * 16,
+            y: (64 + u16::from(b6 >> 3)) * 16,
+        },
+        green: CtaDolbyVisionChromaticity {
+            x: u16::from(b3 >> 1) * 16,
+            y: (128 + u16::from(b4 >> 1)) * 16,
+        },
+        blue: CtaDolbyVisionChromaticity {
+            x: (32 + u16::from(b5 & 0x07)) * 16,
+            y: (8 + u16::from(b6 & 0x07)) * 16,
+        },
+        raw: payload.to_vec(),
+    })
+}
+
+fn decode_hdr10_plus(payload: &[u8]) -> Result<CtaHdr10PlusVsvdb, ExtensionError> {
+    if payload.len() < 5 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_VENDOR_SPECIFIC_VIDEO,
+            length: payload.len(),
+            minimum: 5,
+        });
+    }
+    let flags = payload[4];
+    Ok(CtaHdr10PlusVsvdb {
+        application_version: flags & 0x03,
+        full_frame_peak_luminance_index: (flags >> 2) & 0x03,
+        peak_luminance_index: flags >> 4,
+        raw: payload.to_vec(),
+    })
+}
+
+fn write_dolby_vision_12bit_chromaticity(
+    payload: &mut [u8],
+    offset: usize,
+    value: CtaDolbyVisionChromaticity,
+    field_x: &'static str,
+    field_y: &'static str,
+) -> Result<(), ExtensionWriteError> {
+    if value.x > 0x0FFF {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field: field_x });
+    }
+    if value.y > 0x0FFF {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field: field_y });
+    }
+    payload[offset] = (((value.x & 0x0F) as u8) << 4) | ((value.y & 0x0F) as u8);
+    payload[offset + 1] = (value.x >> 4) as u8;
+    payload[offset + 2] = (value.y >> 4) as u8;
+    Ok(())
+}
+
+fn write_dolby_vision_direct_chromaticity(
+    payload: &mut [u8],
+    offset: usize,
+    value: CtaDolbyVisionChromaticity,
+    field_x: &'static str,
+    field_y: &'static str,
+) -> Result<(), ExtensionWriteError> {
+    if value.x > 255 * 16 || !value.x.is_multiple_of(16) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field: field_x });
+    }
+    if value.y > 255 * 16 || !value.y.is_multiple_of(16) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field: field_y });
+    }
+    payload[offset] = (value.x / 16) as u8;
+    payload[offset + 1] = (value.y / 16) as u8;
+    Ok(())
+}
+
+fn dolby_vision_scaled_code(
+    value: u16,
+    base: u16,
+    span: u16,
+    field: &'static str,
+) -> Result<u16, ExtensionWriteError> {
+    if !value.is_multiple_of(16) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field });
+    }
+    let scaled = value / 16;
+    if scaled < base || scaled > base + span {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field });
+    }
+    Ok(scaled - base)
+}
+
+fn encode_dolby_vision_v0(block: &CtaDolbyVisionV0) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_VISION_OUI, 21)?;
+    if block.target_min_pq > 0x0FFF {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "target_min_pq",
+        });
+    }
+    if block.target_max_pq > 0x0FFF {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "target_max_pq",
+        });
+    }
+    if block.dm_version_major > 0x0F {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "dm_version_major",
+            value: block.dm_version_major,
+            maximum: 0x0F,
+        });
+    }
+    if block.dm_version_minor > 0x0F {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "dm_version_minor",
+            value: block.dm_version_minor,
+            maximum: 0x0F,
+        });
+    }
+    let flags = u8::from(block.supports_yuv422_12bit)
+        | (u8::from(block.supports_2160p60) << 1)
+        | (u8::from(block.supports_global_dimming) << 2);
+    payload[4] = (payload[4] & 0xF8) | flags;
+    write_dolby_vision_12bit_chromaticity(&mut payload, 5, block.red, "red.x", "red.y")?;
+    write_dolby_vision_12bit_chromaticity(&mut payload, 8, block.green, "green.x", "green.y")?;
+    write_dolby_vision_12bit_chromaticity(&mut payload, 11, block.blue, "blue.x", "blue.y")?;
+    write_dolby_vision_12bit_chromaticity(&mut payload, 14, block.white, "white.x", "white.y")?;
+    payload[17] =
+        (((block.target_min_pq & 0x0F) as u8) << 4) | ((block.target_max_pq & 0x0F) as u8);
+    payload[18] = (block.target_min_pq >> 4) as u8;
+    payload[19] = (block.target_max_pq >> 4) as u8;
+    payload[20] = (block.dm_version_major << 4) | block.dm_version_minor;
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_dolby_vision_v1(block: &CtaDolbyVisionV1) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_VISION_OUI, 11)?;
+    if !(2..=9).contains(&block.dm_version) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "dm_version",
+        });
+    }
+    if block.target_min_luminance_code > 0x7F {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "target_min_luminance_code",
+            value: block.target_min_luminance_code,
+            maximum: 0x7F,
+        });
+    }
+    if block.target_max_luminance_code > 0x7F {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "target_max_luminance_code",
+            value: block.target_max_luminance_code,
+            maximum: 0x7F,
+        });
+    }
+    payload[4] = (1 << 5)
+        | ((block.dm_version - 2) << 2)
+        | (u8::from(block.supports_2160p60) << 1)
+        | u8::from(block.supports_yuv422_12bit);
+    payload[5] = (block.target_max_luminance_code << 1) | u8::from(block.supports_global_dimming);
+    payload[6] = (block.target_min_luminance_code << 1) | u8::from(block.p3d65_colorimetry);
+    if payload.len() == 14 {
+        payload[7] = (payload[7] & 0xFE) | u8::from(block.supports_low_latency);
+        write_dolby_vision_direct_chromaticity(&mut payload, 8, block.red, "red.x", "red.y")?;
+        write_dolby_vision_direct_chromaticity(
+            &mut payload,
+            10,
+            block.green,
+            "green.x",
+            "green.y",
+        )?;
+        write_dolby_vision_direct_chromaticity(&mut payload, 12, block.blue, "blue.x", "blue.y")?;
+    } else {
+        let rx = dolby_vision_scaled_code(block.red.x, 160, 31, "red.x")?;
+        let ry = dolby_vision_scaled_code(block.red.y, 64, 31, "red.y")?;
+        let gx = dolby_vision_scaled_code(block.green.x, 0, 127, "green.x")?;
+        let gy = dolby_vision_scaled_code(block.green.y, 128, 127, "green.y")?;
+        let bx = dolby_vision_scaled_code(block.blue.x, 32, 7, "blue.x")?;
+        let by = dolby_vision_scaled_code(block.blue.y, 8, 7, "blue.y")?;
+        payload[7] = ((bx as u8) << 5)
+            | ((by as u8) << 2)
+            | (payload[7] & 0x02)
+            | u8::from(block.supports_low_latency);
+        payload[8] = ((gx as u8) << 1) | ((ry & 1) as u8);
+        payload[9] = ((gy as u8) << 1) | (((ry >> 1) & 1) as u8);
+        payload[10] = ((rx as u8) << 3) | (((ry >> 2) & 0x07) as u8);
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_dolby_vision_v2(block: &CtaDolbyVisionV2) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_VISION_OUI, 11)?;
+    if !(2..=9).contains(&block.dm_version) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "dm_version",
+        });
+    }
+    if !matches!(block.backlight_min_luminance_nits, 25 | 50 | 75 | 100) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "backlight_min_luminance_nits",
+        });
+    }
+    if block.target_min_pq > 620 || !block.target_min_pq.is_multiple_of(20) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "target_min_pq",
+        });
+    }
+    if !(2055..=4070).contains(&block.target_max_pq)
+        || !(block.target_max_pq - 2055).is_multiple_of(65)
+    {
+        return Err(ExtensionWriteError::InvalidCtaVendorField {
+            field: "target_max_pq",
+        });
+    }
+    let dm_code = (block.dm_version - 2) & 0x07;
+    let min_pq_code = (block.target_min_pq / 20) as u8;
+    let max_pq_code = ((block.target_max_pq - 2055) / 65) as u8;
+    let backlight_code = (block.backlight_min_luminance_nits - 25) / 25;
+    let deep_color_code = match block.deep_color_444 {
+        CtaDolbyVisionDeepColor::NotSupported => 0u8,
+        CtaDolbyVisionDeepColor::Bit10 => 1,
+        CtaDolbyVisionDeepColor::Bit12 => 2,
+        CtaDolbyVisionDeepColor::Reserved => 3,
+    };
+    payload[4] = (2 << 5)
+        | (dm_code << 2)
+        | (u8::from(block.supports_backlight_control) << 1)
+        | u8::from(block.supports_yuv422_12bit);
+    payload[5] =
+        (min_pq_code << 3) | (u8::from(block.supports_global_dimming) << 2) | backlight_code;
+    payload[6] = (max_pq_code << 3) | (payload[6] & 0x04) | block.interface.to_code();
+    let rx = dolby_vision_scaled_code(block.red.x, 160, 31, "red.x")?;
+    let ry = dolby_vision_scaled_code(block.red.y, 64, 31, "red.y")?;
+    let gx = dolby_vision_scaled_code(block.green.x, 0, 127, "green.x")?;
+    let gy = dolby_vision_scaled_code(block.green.y, 128, 127, "green.y")?;
+    let bx = dolby_vision_scaled_code(block.blue.x, 32, 7, "blue.x")?;
+    let by = dolby_vision_scaled_code(block.blue.y, 8, 7, "blue.y")?;
+    payload[7] = ((gx as u8) << 1) | ((deep_color_code >> 1) & 1);
+    payload[8] = ((gy as u8) << 1) | (deep_color_code & 1);
+    payload[9] = ((rx as u8) << 3) | (bx as u8);
+    payload[10] = ((ry as u8) << 3) | (by as u8);
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_hdr10_plus(block: &CtaHdr10PlusVsvdb) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let mut payload = vendor_specific_video_payload_template(&block.raw, HDR10_PLUS_OUI, 5)?;
+    if block.application_version > 3 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "application_version",
+            value: block.application_version,
+            maximum: 3,
+        });
+    }
+    if block.full_frame_peak_luminance_index > 3 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "full_frame_peak_luminance_index",
+            value: block.full_frame_peak_luminance_index,
+            maximum: 3,
+        });
+    }
+    if block.peak_luminance_index > 15 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "peak_luminance_index",
+            value: block.peak_luminance_index,
+            maximum: 15,
+        });
+    }
+    payload[4] = (block.peak_luminance_index << 4)
+        | (block.full_frame_peak_luminance_index << 2)
+        | block.application_version;
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
 impl CtaDataBlockView {
     /// Encode a typed CTA view without discarding fields represented by the view.
     pub fn to_data_block(&self) -> Result<CtaDataBlock, ExtensionWriteError> {
@@ -838,6 +1457,24 @@ impl CtaDataBlockView {
                     payload: encoded,
                 })
             }
+            Self::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(block)) => match block {
+                CtaVendorSpecificVideoBlock::DolbyVision(vision) => match vision {
+                    CtaDolbyVisionVsvdb::V0(block) => encode_dolby_vision_v0(block),
+                    CtaDolbyVisionVsvdb::V1(block) => encode_dolby_vision_v1(block),
+                    CtaDolbyVisionVsvdb::V2(block) => encode_dolby_vision_v2(block),
+                },
+                CtaVendorSpecificVideoBlock::Hdr10Plus(block) => encode_hdr10_plus(block),
+                CtaVendorSpecificVideoBlock::Other { oui, payload } => {
+                    let mut encoded = Vec::with_capacity(payload.len() + 4);
+                    encoded.push(CTA_EXT_VENDOR_SPECIFIC_VIDEO);
+                    encoded.extend_from_slice(oui);
+                    encoded.extend_from_slice(payload);
+                    Ok(CtaDataBlock {
+                        tag: 7,
+                        payload: encoded,
+                    })
+                }
+            },
             Self::Extended(CtaExtendedDataBlockView::AdaptiveSync(adaptive_sync)) => {
                 if adaptive_sync.raw.len() < 4 || adaptive_sync.raw.first().copied() != Some(0x1A) {
                     return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
@@ -1407,6 +2044,53 @@ impl CtaDataBlock {
                         it_behavior: (b >> 2) & 0x03,
                         ce_behavior: b & 0x03,
                     }),
+                ))
+            }
+            0x01 => {
+                if self.payload.len() < 4 {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 4,
+                    });
+                }
+                let oui = [self.payload[1], self.payload[2], self.payload[3]];
+                let vendor = &self.payload[4..];
+                let block = match oui {
+                    DOLBY_VISION_OUI => {
+                        if vendor.is_empty() {
+                            return Err(ExtensionError::TruncatedExtendedDataBlock {
+                                extended_tag,
+                                length: self.payload.len(),
+                                minimum: 5,
+                            });
+                        }
+                        match (vendor[0] >> 5) & 0x07 {
+                            0 => CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V0(
+                                decode_dolby_vision_v0(&self.payload)?,
+                            )),
+                            1 => CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V1(
+                                decode_dolby_vision_v1(&self.payload)?,
+                            )),
+                            2 => CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V2(
+                                decode_dolby_vision_v2(&self.payload)?,
+                            )),
+                            _ => CtaVendorSpecificVideoBlock::Other {
+                                oui,
+                                payload: vendor.to_vec(),
+                            },
+                        }
+                    }
+                    HDR10_PLUS_OUI => {
+                        CtaVendorSpecificVideoBlock::Hdr10Plus(decode_hdr10_plus(&self.payload)?)
+                    }
+                    _ => CtaVendorSpecificVideoBlock::Other {
+                        oui,
+                        payload: vendor.to_vec(),
+                    },
+                };
+                Ok(CtaDataBlockView::Extended(
+                    CtaExtendedDataBlockView::VendorSpecificVideo(block),
                 ))
             }
             0x05 => {

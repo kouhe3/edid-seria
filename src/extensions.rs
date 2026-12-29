@@ -6,8 +6,11 @@ mod cta;
 
 pub use cta::{
     CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
-    CtaDataBlockView, CtaExtendedDataBlockView, CtaHdrDynamicMetadataEntry, CtaHeader,
-    CtaSpeakerAllocation, CtaVendorSpecificBlock, CtaVideoCapability, CtaVideoMode, CtaY420Support,
+    CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor, CtaDolbyVisionInterface,
+    CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2, CtaDolbyVisionVsvdb,
+    CtaExtendedDataBlockView, CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry, CtaHeader,
+    CtaSpeakerAllocation, CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability,
+    CtaVideoMode, CtaY420Support,
 };
 
 /// Recognized kind of an EDID extension block.
@@ -5878,6 +5881,26 @@ impl EdidBlock {
         Ok(timings)
     }
 
+    /// Read all CTA-861 Vendor-Specific Video Data Blocks (extended tag `0x01`).
+    pub fn cta_vendor_specific_video_blocks(
+        &self,
+    ) -> Result<Vec<CtaVendorSpecificVideoBlock>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut vendors = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x01) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                vendor,
+            )) = block.view()?
+            {
+                vendors.push(vendor);
+            }
+        }
+        Ok(vendors)
+    }
+
     /// Read the extension block count declared by an HDMI Forum EDID
     /// Extension Override Data Block (CTA-861 extended tag `0x78`).
     ///
@@ -6148,19 +6171,21 @@ fn parse_cta_data_blocks(
 mod tests {
     use super::{
         CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
-        CtaDataBlockView, CtaExtendedDataBlockView, CtaSpeakerAllocation, CtaVendorSpecificBlock,
-        CtaVideoCapability, CtaVideoMode, CtaY420Support, DisplayIdAnalogInterfaceType,
-        DisplayIdAspectRatio, DisplayIdContentProtection, DisplayIdCtaVicTimings,
-        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdDefaultOrientation,
-        DisplayIdDetailedTiming, DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData,
-        DisplayIdDisplayInterface, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
-        DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
-        DisplayIdInterfaceType, DisplayIdOperatingMode, DisplayIdProductIdentification,
-        DisplayIdRotationCapability, DisplayIdScanDirection, DisplayIdSpreadSpectrum,
-        DisplayIdStereo3d, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
-        DisplayIdTransferCharacteristics, DisplayIdTransferCurve, DisplayIdTypeXTiming,
-        DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation,
-        ExtensionError, ExtensionKind, ExtensionWriteError,
+        CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
+        CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
+        CtaHdr10PlusVsvdb, CtaSpeakerAllocation, CtaVendorSpecificBlock,
+        CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode, CtaY420Support,
+        DisplayIdAnalogInterfaceType, DisplayIdAspectRatio, DisplayIdContentProtection,
+        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
+        DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
+        DisplayIdDisplayDeviceData, DisplayIdDisplayInterface, DisplayIdDisplayParameters,
+        DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
+        DisplayIdInterfaceFeatures, DisplayIdInterfaceType, DisplayIdOperatingMode,
+        DisplayIdProductIdentification, DisplayIdRotationCapability, DisplayIdScanDirection,
+        DisplayIdSpreadSpectrum, DisplayIdStereo3d, DisplayIdSubpixelLayout,
+        DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics, DisplayIdTransferCurve,
+        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
+        DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -9020,6 +9045,391 @@ mod tests {
         assert!(matches!(
             truncated.view(),
             Err(ExtensionError::TruncatedVendorSpecificDataBlock { length: 2 })
+        ));
+    }
+
+    #[test]
+    fn cta_vendor_specific_video_blocks_decode_dolby_vision_versions() {
+        fn dolby(block: &CtaDataBlock) -> CtaDolbyVisionVsvdb {
+            let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                CtaVendorSpecificVideoBlock::DolbyVision(vision),
+            )) = block.view().unwrap()
+            else {
+                panic!("expected DolbyVision VSVDB");
+            };
+            vision
+        }
+
+        // Version 0 payload from Vizio VIZ1018 (linuxhw corpus).
+        let v0_payload = vec![
+            0x01, 0x46, 0xD0, 0x00, 0x00, 0x5C, 0xAA, 0x4F, 0x5D, 0x44, 0xA2, 0xC1, 0x26, 0x0D,
+            0x14, 0x50, 0x54, 0x64, 0x09, 0xBA, 0x28, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let v0_block = CtaDataBlock {
+            tag: 7,
+            payload: v0_payload.clone(),
+        };
+        let CtaDolbyVisionVsvdb::V0(v0) = dolby(&v0_block) else {
+            panic!("expected version 0");
+        };
+        assert!(!v0.supports_yuv422_12bit);
+        assert!(!v0.supports_2160p60);
+        assert!(!v0.supports_global_dimming);
+        assert_eq!(v0.red, CtaDolbyVisionChromaticity { x: 2725, y: 1276 });
+        assert_eq!(v0.green, CtaDolbyVisionChromaticity { x: 1093, y: 2605 });
+        assert_eq!(v0.blue, CtaDolbyVisionChromaticity { x: 620, y: 209 });
+        assert_eq!(v0.white, CtaDolbyVisionChromaticity { x: 1281, y: 1348 });
+        assert_eq!(v0.target_min_pq, 150);
+        assert_eq!(v0.target_max_pq, 2980);
+        assert_eq!((v0.dm_version_major, v0.dm_version_minor), (2, 8));
+        assert_eq!(v0.raw, v0_payload);
+        assert_eq!(v0_block.view().unwrap().to_data_block().unwrap(), v0_block);
+
+        let mut edited_v0 = v0.clone();
+        edited_v0.supports_global_dimming = true;
+        edited_v0.target_min_pq = 100;
+        edited_v0.red = CtaDolbyVisionChromaticity { x: 0xABC, y: 0xDEF };
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V0(edited_v0.clone())),
+        ))
+        .to_data_block()
+        .unwrap();
+        assert_eq!(&encoded.payload[21..], &[0, 0, 0, 0]);
+        let CtaDolbyVisionVsvdb::V0(decoded) = dolby(&encoded) else {
+            panic!("expected version 0");
+        };
+        edited_v0.raw = encoded.payload.clone();
+        assert_eq!(decoded, edited_v0);
+
+        // Version 1 packed unique primaries from Goldstar 549A07EB853A.
+        let v1_packed = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x01, 0x46, 0xD0, 0x00, 0x2A, 0x1D, 0x09, 0x01, 0x8A, 0x5C, 0xA3,
+            ],
+        };
+        let CtaDolbyVisionVsvdb::V1(v1) = dolby(&v1_packed) else {
+            panic!("expected version 1");
+        };
+        assert!(!v1.supports_yuv422_12bit);
+        assert!(v1.supports_2160p60);
+        assert!(v1.supports_global_dimming);
+        assert_eq!(v1.dm_version, 4);
+        assert!(v1.p3d65_colorimetry);
+        assert!(v1.supports_low_latency);
+        assert_eq!(v1.target_min_luminance_code, 4);
+        assert_eq!(v1.target_max_luminance_code, 14);
+        assert_eq!(v1.red, CtaDolbyVisionChromaticity { x: 2880, y: 1216 });
+        assert_eq!(v1.green, CtaDolbyVisionChromaticity { x: 1104, y: 2784 });
+        assert_eq!(v1.blue, CtaDolbyVisionChromaticity { x: 512, y: 128 });
+        assert_eq!(
+            v1_packed.view().unwrap().to_data_block().unwrap(),
+            v1_packed
+        );
+
+        // Version 1 direct 8-bit primaries (10-byte vendor payload) from
+        // Goldstar 6C555984DE5C.
+        let v1_direct = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x01, 0x46, 0xD0, 0x00, 0x24, 0x18, 0x09, 0x00, 0xAD, 0x52, 0x44, 0xA9, 0x23, 0x0C,
+            ],
+        };
+        let CtaDolbyVisionVsvdb::V1(v1d) = dolby(&v1_direct) else {
+            panic!("expected version 1");
+        };
+        assert_eq!(v1d.dm_version, 3);
+        assert!(!v1d.supports_2160p60);
+        assert!(v1d.p3d65_colorimetry);
+        assert_eq!(v1d.target_max_luminance_code, 12);
+        assert_eq!(v1d.red, CtaDolbyVisionChromaticity { x: 2768, y: 1312 });
+        assert_eq!(v1d.green, CtaDolbyVisionChromaticity { x: 1088, y: 2704 });
+        assert_eq!(v1d.blue, CtaDolbyVisionChromaticity { x: 560, y: 192 });
+        assert_eq!(
+            v1_direct.view().unwrap().to_data_block().unwrap(),
+            v1_direct
+        );
+
+        // Version 2 from Dell DELA246.
+        let v2_block = CtaDataBlock {
+            tag: 7,
+            payload: vec![
+                0x01, 0x46, 0xD0, 0x00, 0x4C, 0x02, 0x5D, 0x7B, 0x6E, 0x85, 0x76,
+            ],
+        };
+        let CtaDolbyVisionVsvdb::V2(v2) = dolby(&v2_block) else {
+            panic!("expected version 2");
+        };
+        assert!(!v2.supports_yuv422_12bit);
+        assert!(!v2.supports_backlight_control);
+        assert!(!v2.supports_global_dimming);
+        assert_eq!(v2.dm_version, 5);
+        assert_eq!(v2.backlight_min_luminance_nits, 75);
+        assert_eq!(v2.interface, CtaDolbyVisionInterface::LowLatencyHdmi);
+        assert_eq!(v2.deep_color_444, CtaDolbyVisionDeepColor::Bit12);
+        assert_eq!(v2.target_min_pq, 0);
+        assert_eq!(v2.target_max_pq, 2770);
+        assert_eq!(v2.red, CtaDolbyVisionChromaticity { x: 2816, y: 1248 });
+        assert_eq!(v2.green, CtaDolbyVisionChromaticity { x: 976, y: 2928 });
+        assert_eq!(v2.blue, CtaDolbyVisionChromaticity { x: 592, y: 224 });
+        assert_eq!(v2_block.view().unwrap().to_data_block().unwrap(), v2_block);
+
+        let mut edited_v2 = v2.clone();
+        edited_v2.supports_backlight_control = true;
+        edited_v2.supports_global_dimming = true;
+        edited_v2.backlight_min_luminance_nits = 50;
+        edited_v2.interface = CtaDolbyVisionInterface::StandardLowLatencyHdmi;
+        edited_v2.deep_color_444 = CtaDolbyVisionDeepColor::Bit10;
+        edited_v2.target_min_pq = 620;
+        edited_v2.target_max_pq = 4070;
+        edited_v2.blue = CtaDolbyVisionChromaticity { x: 624, y: 240 };
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V2(edited_v2.clone())),
+        ))
+        .to_data_block()
+        .unwrap();
+        let CtaDolbyVisionVsvdb::V2(decoded) = dolby(&encoded) else {
+            panic!("expected version 2");
+        };
+        edited_v2.raw = encoded.payload.clone();
+        assert_eq!(decoded, edited_v2);
+    }
+
+    #[test]
+    fn cta_vendor_specific_video_blocks_hdr10plus_other_and_errors() {
+        // HDR10+ payload from Samsung SAME035 (byte 0x39).
+        let hdr_payload = vec![0x01, 0x8B, 0x84, 0x90, 0x39];
+        let hdr_block = CtaDataBlock {
+            tag: 7,
+            payload: hdr_payload.clone(),
+        };
+        let view = hdr_block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::Hdr10Plus(hdr),
+        )) = &view
+        else {
+            panic!("expected HDR10+ VSVDB");
+        };
+        assert_eq!(hdr.application_version, 1);
+        assert_eq!(hdr.full_frame_peak_luminance_index, 2);
+        assert_eq!(hdr.peak_luminance_index, 3);
+        assert_eq!(hdr.raw, hdr_payload);
+        assert_eq!(view.to_data_block().unwrap(), hdr_block);
+
+        // Trailing vendor bytes are preserved when editing typed fields.
+        let mut with_tail = hdr.clone();
+        with_tail.raw.push(0xAA);
+        with_tail.application_version = 2;
+        with_tail.full_frame_peak_luminance_index = 1;
+        with_tail.peak_luminance_index = 15;
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::Hdr10Plus(with_tail.clone()),
+        ))
+        .to_data_block()
+        .unwrap();
+        assert_eq!(encoded.payload, vec![0x01, 0x8B, 0x84, 0x90, 0xF6, 0xAA]);
+        let mut expected = with_tail;
+        expected.raw = encoded.payload.clone();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::Hdr10Plus(decoded),
+        )) = encoded.view().unwrap()
+        else {
+            panic!("expected HDR10+ VSVDB");
+        };
+        assert_eq!(decoded, expected);
+
+        // Unknown OUI and unsupported Dolby Vision version stay verbatim.
+        let other = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x01, 0xAA, 0xBB, 0xCC, 0x11, 0x22],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::Other { oui, payload },
+        )) = other.view().unwrap()
+        else {
+            panic!("expected Other VSVDB");
+        };
+        assert_eq!(oui, [0xAA, 0xBB, 0xCC]);
+        assert_eq!(payload, vec![0x11, 0x22]);
+        assert_eq!(other.view().unwrap().to_data_block().unwrap(), other);
+
+        let unsupported_dolby = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x01, 0x46, 0xD0, 0x00, 0x60, 0xAA],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::Other { oui, payload },
+        )) = unsupported_dolby.view().unwrap()
+        else {
+            panic!("expected Other VSVDB");
+        };
+        assert_eq!(oui, [0x46, 0xD0, 0x00]);
+        assert_eq!(payload, vec![0x60, 0xAA]);
+        assert_eq!(
+            unsupported_dolby.view().unwrap().to_data_block().unwrap(),
+            unsupported_dolby
+        );
+
+        // Truncated VSVDB shapes.
+        let cases = [
+            (vec![0x01, 0x46, 0xD0], 3usize, 4usize),
+            (vec![0x01, 0x46, 0xD0, 0x00], 4, 5),
+            (vec![0x01, 0x46, 0xD0, 0x00, 0x00], 5, 21),
+            (vec![0x01, 0x46, 0xD0, 0x00, 0x20], 5, 11),
+            (vec![0x01, 0x46, 0xD0, 0x00, 0x40], 5, 11),
+            (vec![0x01, 0x8B, 0x84, 0x90], 4, 5),
+        ];
+        for (payload, length, minimum) in cases {
+            let block = CtaDataBlock { tag: 7, payload };
+            assert!(
+                matches!(
+                    block.view(),
+                    Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag: 0x01,
+                        length: actual_length,
+                        minimum: actual_minimum,
+                    }) if actual_length == length && actual_minimum == minimum
+                ),
+                "unexpected result for length {length} minimum {minimum}"
+            );
+        }
+
+        // Encoder validation.
+        let wrong_tag = CtaHdr10PlusVsvdb {
+            application_version: 0,
+            full_frame_peak_luminance_index: 0,
+            peak_luminance_index: 0,
+            raw: vec![0x02, 0x8B, 0x84, 0x90, 0x00],
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                CtaVendorSpecificVideoBlock::Hdr10Plus(wrong_tag)
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+                expected_tag: 0x01,
+                actual_tag: Some(0x02),
+                length: 5,
+            })
+        ));
+        let wrong_oui = CtaHdr10PlusVsvdb {
+            application_version: 0,
+            full_frame_peak_luminance_index: 0,
+            peak_luminance_index: 0,
+            raw: vec![0x01, 0x00, 0x00, 0x00, 0x00],
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                CtaVendorSpecificVideoBlock::Hdr10Plus(wrong_oui)
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaVendorOui {
+                expected: [0x8B, 0x84, 0x90],
+                actual: [0x00, 0x00, 0x00],
+            })
+        ));
+        let short_raw = CtaHdr10PlusVsvdb {
+            application_version: 0,
+            full_frame_peak_luminance_index: 0,
+            peak_luminance_index: 0,
+            raw: vec![0x01, 0x8B, 0x84, 0x90],
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                CtaVendorSpecificVideoBlock::Hdr10Plus(short_raw)
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 4,
+                minimum: 5,
+            })
+        ));
+        let bad_hdr_value = CtaHdr10PlusVsvdb {
+            application_version: 4,
+            full_frame_peak_luminance_index: 0,
+            peak_luminance_index: 0,
+            raw: vec![0x01, 0x8B, 0x84, 0x90, 0x00],
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                CtaVendorSpecificVideoBlock::Hdr10Plus(bad_hdr_value)
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "application_version",
+                value: 4,
+                maximum: 3,
+            })
+        ));
+        let bad_dolby_value = CtaDolbyVisionV0 {
+            supports_yuv422_12bit: false,
+            supports_2160p60: false,
+            supports_global_dimming: false,
+            red: CtaDolbyVisionChromaticity { x: 0x1000, y: 0 },
+            green: CtaDolbyVisionChromaticity { x: 0, y: 0 },
+            blue: CtaDolbyVisionChromaticity { x: 0, y: 0 },
+            white: CtaDolbyVisionChromaticity { x: 0, y: 0 },
+            target_min_pq: 0,
+            target_max_pq: 0,
+            dm_version_major: 0,
+            dm_version_minor: 0,
+            raw: vec![
+                0x01, 0x46, 0xD0, 0x00, 0x00, 0x5C, 0xAA, 0x4F, 0x5D, 0x44, 0xA2, 0xC1, 0x26, 0x0D,
+                0x14, 0x50, 0x54, 0x64, 0x09, 0xBA, 0x28, 0x00, 0x00, 0x00, 0x00,
+            ],
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+                CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V0(bad_dolby_value))
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaVendorField { field: "red.x" })
+        ));
+        let too_long = CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(
+            CtaVendorSpecificVideoBlock::Other {
+                oui: [0xAA, 0xBB, 0xCC],
+                payload: vec![0; 28],
+            },
+        ))
+        .to_data_block();
+        assert!(matches!(
+            too_long,
+            Err(ExtensionWriteError::CtaPayloadTooLong {
+                length: 32,
+                maximum: 31,
+            })
+        ));
+    }
+
+    #[test]
+    fn cta_vendor_specific_video_blocks_accessor_collects_blocks() {
+        let blocks = vec![
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x01, 0x8B, 0x84, 0x90, 0x39],
+            },
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x0E, 0x10],
+            },
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![
+                    0x01, 0x46, 0xD0, 0x00, 0x4C, 0x02, 0x5D, 0x7B, 0x6E, 0x85, 0x76,
+                ],
+            },
+        ];
+        let block = EdidBlock::from_cta_data_blocks_and_timings(3, &blocks, &[]).unwrap();
+        let vendors = block.cta_vendor_specific_video_blocks().unwrap();
+        assert_eq!(vendors.len(), 2);
+        assert!(matches!(
+            vendors[0],
+            CtaVendorSpecificVideoBlock::Hdr10Plus(_)
+        ));
+        assert!(matches!(
+            vendors[1],
+            CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V2(_))
         ));
     }
 

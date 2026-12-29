@@ -8,6 +8,14 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- CTA-861 Vendor-Specific Video Data Blocks (extended tag `0x01`):
+  `CtaVendorSpecificVideoBlock` with a verbatim OUI/payload fallback, typed
+  Dolby Vision VSVDB versions 0-2 (HDR flags, primaries, PQ/luminance ranges,
+  DM version) and HDR10+ VSVDB fields, the `cta_vendor_specific_video_blocks`
+  accessor, and typed encoders that preserve trailing vendor bytes.
+- Real-hardware fixtures for Dolby Vision VSVDB versions 0, 1, and 2
+  (Vizio VIZ1018, Goldstar GSM0001, Dell DELA246); the existing Samsung
+  SAME035 fixture now asserts its HDR10+ VSVDB fields.
 - DisplayID vendor-specific data blocks (tag `0x7E` in 2.0, tag `0x7F` in
   1.x): `DisplayIdVendorSpecific` with the block revision, verbatim OUI
   bytes, and vendor payload; the `VendorSpecific` data-block view, the

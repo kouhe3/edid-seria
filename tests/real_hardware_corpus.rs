@@ -9,10 +9,11 @@
 use std::path::PathBuf;
 
 use edid_seria::{
-    DigitalBitDepth, DigitalInterface, DisplayIdContentProtection, DisplayIdDataBlockView,
-    DisplayIdInterfaceType, DisplayIdSpreadSpectrum, DisplayTiming, Edid, EdidError,
-    FeatureColorSupport, VideoInputDefinition, serialize_resolutions,
-    serialize_resolutions_checked,
+    CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionInterface, CtaDolbyVisionVsvdb,
+    CtaExtendedDataBlockView, CtaVendorSpecificVideoBlock, DigitalBitDepth, DigitalInterface,
+    DisplayIdContentProtection, DisplayIdDataBlockView, DisplayIdInterfaceType,
+    DisplayIdSpreadSpectrum, DisplayTiming, Edid, EdidError, FeatureColorSupport,
+    VideoInputDefinition, serialize_resolutions, serialize_resolutions_checked,
 };
 
 struct Case {
@@ -113,6 +114,40 @@ const CORPUS: &[Case] = &[
         extension_blocks: 2,
         display_id_tags: &[0x0F, 0x02, 0x03],
         resolutions: &[(1920, 1080)],
+        timings: 6,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
+    Case {
+        file: "linuxhw-vizio-viz1018-b975628ca28e.bin",
+        extension_blocks: 1,
+        display_id_tags: &[],
+        resolutions: &[(3840, 2160), (1920, 1080)],
+        timings: 2,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
+    Case {
+        file: "linuxhw-goldstar-gsm0001-549a07eb853a.bin",
+        extension_blocks: 1,
+        display_id_tags: &[],
+        resolutions: &[(3840, 2160), (1920, 1080), (1360, 768)],
+        timings: 3,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
+    Case {
+        file: "linuxhw-dell-dela246-4f303139cf4f.bin",
+        extension_blocks: 2,
+        display_id_tags: &[0x03],
+        resolutions: &[
+            (3840, 2160),
+            (1920, 1080),
+            (2560, 1440),
+            (2560, 1440),
+            (3840, 2160),
+            (2560, 1440),
+        ],
         timings: 6,
         vrr_ranges: &[],
         eeodb: None,
@@ -477,4 +512,117 @@ fn eeodb_fixture_serializes_through_both_pipelines() {
         reparsed.extensions[0].cta_hdmi_forum_extension_count(),
         Some(2)
     );
+}
+
+#[test]
+fn cta_vendor_specific_video_blocks_are_typed() {
+    let chroma = |x, y| CtaDolbyVisionChromaticity { x, y };
+
+    // Dolby Vision version 0 (Vizio VIZ1018).
+    let edid = Edid::from_bytes(&load("linuxhw-vizio-viz1018-b975628ca28e.bin")).unwrap();
+    let vendors = edid.extensions[0]
+        .cta_vendor_specific_video_blocks()
+        .unwrap();
+    assert_eq!(vendors.len(), 1);
+    let CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V0(v0)) = &vendors[0] else {
+        panic!("expected Dolby Vision version 0");
+    };
+    assert!(!v0.supports_yuv422_12bit);
+    assert!(!v0.supports_2160p60);
+    assert!(!v0.supports_global_dimming);
+    assert_eq!(v0.red, chroma(2725, 1276));
+    assert_eq!(v0.green, chroma(1093, 2605));
+    assert_eq!(v0.blue, chroma(620, 209));
+    assert_eq!(v0.white, chroma(1281, 1348));
+    assert_eq!(v0.target_min_pq, 150);
+    assert_eq!(v0.target_max_pq, 2980);
+    assert_eq!((v0.dm_version_major, v0.dm_version_minor), (2, 8));
+
+    // Dolby Vision version 1 packed unique primaries (Goldstar GSM0001).
+    let edid = Edid::from_bytes(&load("linuxhw-goldstar-gsm0001-549a07eb853a.bin")).unwrap();
+    let vendors = edid.extensions[0]
+        .cta_vendor_specific_video_blocks()
+        .unwrap();
+    assert_eq!(vendors.len(), 1);
+    let CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V1(v1)) = &vendors[0] else {
+        panic!("expected Dolby Vision version 1");
+    };
+    assert!(v1.supports_2160p60);
+    assert!(v1.supports_global_dimming);
+    assert_eq!(v1.dm_version, 4);
+    assert!(v1.p3d65_colorimetry);
+    assert!(v1.supports_low_latency);
+    assert_eq!(v1.target_min_luminance_code, 4);
+    assert_eq!(v1.target_max_luminance_code, 14);
+    assert_eq!(v1.red, chroma(2880, 1216));
+    assert_eq!(v1.green, chroma(1104, 2784));
+    assert_eq!(v1.blue, chroma(512, 128));
+
+    // Dolby Vision version 2 (Dell DELA246).
+    let edid = Edid::from_bytes(&load("linuxhw-dell-dela246-4f303139cf4f.bin")).unwrap();
+    let vendors = edid.extensions[0]
+        .cta_vendor_specific_video_blocks()
+        .unwrap();
+    assert_eq!(vendors.len(), 1);
+    let CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V2(v2)) = &vendors[0] else {
+        panic!("expected Dolby Vision version 2");
+    };
+    assert!(!v2.supports_yuv422_12bit);
+    assert!(!v2.supports_backlight_control);
+    assert_eq!(v2.dm_version, 5);
+    assert_eq!(v2.backlight_min_luminance_nits, 75);
+    assert_eq!(v2.interface, CtaDolbyVisionInterface::LowLatencyHdmi);
+    assert_eq!(v2.target_min_pq, 0);
+    assert_eq!(v2.target_max_pq, 2770);
+    assert_eq!(v2.red, chroma(2816, 1248));
+    assert_eq!(v2.green, chroma(976, 2928));
+    assert_eq!(v2.blue, chroma(592, 224));
+
+    // HDR10+ VSVDB (Samsung SAME035, byte 0x39).
+    let edid = Edid::from_bytes(&load("linuxhw-same035-ba65699a0a35.bin")).unwrap();
+    let mut hdr = Vec::new();
+    for extension in &edid.extensions {
+        hdr.extend(
+            extension
+                .cta_vendor_specific_video_blocks()
+                .unwrap_or_default(),
+        );
+    }
+    assert_eq!(hdr.len(), 1);
+    let CtaVendorSpecificVideoBlock::Hdr10Plus(hdr10) = &hdr[0] else {
+        panic!("expected HDR10+ VSVDB");
+    };
+    assert_eq!(hdr10.application_version, 1);
+    assert_eq!(hdr10.full_frame_peak_luminance_index, 2);
+    assert_eq!(hdr10.peak_luminance_index, 3);
+
+    // Every VSVDB in these fixtures re-encodes byte-for-byte from its typed view.
+    for file in [
+        "linuxhw-vizio-viz1018-b975628ca28e.bin",
+        "linuxhw-goldstar-gsm0001-549a07eb853a.bin",
+        "linuxhw-dell-dela246-4f303139cf4f.bin",
+        "linuxhw-same035-ba65699a0a35.bin",
+    ] {
+        let edid = Edid::from_bytes(&load(file)).unwrap();
+        for extension in &edid.extensions {
+            let Ok(blocks) = extension.cta_data_blocks() else {
+                continue;
+            };
+            for block in blocks {
+                if block.tag != 7 || block.payload.first().copied() != Some(0x01) {
+                    continue;
+                }
+                let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificVideo(_)) =
+                    block.view().unwrap()
+                else {
+                    panic!("{file}: extended tag 0x01 did not decode as VSVDB");
+                };
+                assert_eq!(
+                    block.view().unwrap().to_data_block().unwrap(),
+                    block,
+                    "{file}: VSVDB re-encode changed bytes"
+                );
+            }
+        }
+    }
 }

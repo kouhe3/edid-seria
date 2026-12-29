@@ -33,10 +33,11 @@ CRU-style display override tools.
  - **Manual and interlaced DTD access** — strict manual timing serialization
    plus raw DTD flag round-trips; the legacy timing view remains progressive-only.
  - **Extension writers** — `CtaDataBlockView::to_data_block` encodes the
-   modeled CTA typed views (including representable vendor tails and DisplayID
-   Type VII/X VTDBs), while raw CTA blocks remain available for unknown or
-   reserved data. CTA capability flags/header and DTD collections can be edited
-   with checked mutation APIs.
+   modeled CTA typed views (including representable vendor tails, vendor-specific
+   video blocks with Dolby Vision/HDR10+ decoding, and DisplayID Type VII/X
+   VTDBs), while raw CTA blocks remain available for unknown or reserved data.
+   CTA capability flags/header and DTD collections can be edited with checked
+   mutation APIs.
    `DisplayIdDataBlockView::to_data_block` and
    `to_data_block_with_tag` encode Product Identification, Display Parameters,
    Type I/Type VII detailed timings, Type II compressed timings, Type III
