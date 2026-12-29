@@ -10,11 +10,11 @@ use std::path::PathBuf;
 
 use edid_seria::{
     CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionInterface, CtaDolbyVisionVsvdb,
-    CtaExtendedDataBlockView, CtaVendorSpecificVideoBlock, DigitalBitDepth, DigitalInterface,
-    DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdContentProtection,
-    DisplayIdDataBlockView, DisplayIdInterfaceType, DisplayIdSpreadSpectrum, DisplayTiming, Edid,
-    EdidError, FeatureColorSupport, VideoInputDefinition, serialize_resolutions,
-    serialize_resolutions_checked,
+    CtaExtendedDataBlockView, CtaVendorSpecificAudioBlock, CtaVendorSpecificVideoBlock,
+    DigitalBitDepth, DigitalInterface, DisplayIdColorPoint, DisplayIdColorPrimaries,
+    DisplayIdContentProtection, DisplayIdDataBlockView, DisplayIdInterfaceType,
+    DisplayIdSpreadSpectrum, DisplayTiming, Edid, EdidError, FeatureColorSupport,
+    VideoInputDefinition, serialize_resolutions, serialize_resolutions_checked,
 };
 
 struct Case {
@@ -150,6 +150,15 @@ const CORPUS: &[Case] = &[
             (2560, 1440),
         ],
         timings: 6,
+        vrr_ranges: &[],
+        eeodb: None,
+    },
+    Case {
+        file: "linuxhw-denon-don0046-3d23e2577321.bin",
+        extension_blocks: 1,
+        display_id_tags: &[],
+        resolutions: &[(3840, 2160), (1920, 1080)],
+        timings: 2,
         vrr_ranges: &[],
         eeodb: None,
     },
@@ -600,6 +609,18 @@ fn eeodb_fixture_serializes_through_both_pipelines() {
         reparsed.extensions[0].cta_hdmi_forum_extension_count(),
         Some(2)
     );
+    let blocks = reparsed.extensions[0].cta_data_blocks().unwrap();
+    let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(eeodb)) =
+        blocks[0].view().unwrap()
+    else {
+        panic!("expected typed EEODB view");
+    };
+    assert_eq!(eeodb.extension_count, 2);
+    assert_eq!(eeodb.raw, vec![0x78, 0x02]);
+    assert_eq!(
+        blocks[0].view().unwrap().to_data_block().unwrap(),
+        blocks[0]
+    );
 
     let compatible = serialize_resolutions(Some(&bytes), &[]);
     let reparsed = Edid::from_bytes(&compatible.bytes).expect("compatibility output must reparse");
@@ -608,6 +629,33 @@ fn eeodb_fixture_serializes_through_both_pipelines() {
         reparsed.extensions[0].cta_hdmi_forum_extension_count(),
         Some(2)
     );
+}
+
+#[test]
+fn denon_vsadb_fixture_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-denon-don0046-3d23e2577321.bin")).unwrap();
+    let vendors = edid.extensions[0]
+        .cta_vendor_specific_audio_blocks()
+        .unwrap();
+    assert_eq!(vendors.len(), 1);
+    let CtaVendorSpecificAudioBlock::Dolby(audio) = &vendors[0] else {
+        panic!("expected Dolby Audio VSADB");
+    };
+    assert_eq!(audio.version, 1);
+    assert!(audio.headphone_playback_only);
+    assert!(audio.height_speaker_zone_present);
+    assert!(audio.surround_speaker_zone_present);
+    assert!(audio.center_speaker_zone_present);
+    assert!(audio.mat_pcm_48khz_only);
+    assert_eq!(audio.raw, vec![0x11, 0x46, 0xD0, 0x00, 0xF0, 0x01]);
+
+    let block = edid.extensions[0]
+        .cta_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.tag == 7 && block.payload.first() == Some(&0x11))
+        .unwrap();
+    assert_eq!(block.view().unwrap().to_data_block().unwrap(), block);
 }
 
 #[test]

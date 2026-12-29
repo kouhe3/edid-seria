@@ -4,10 +4,19 @@ All notable changes to `edid-seria` are documented here.
 
 ## [Unreleased]
 
-## [0.7.0] - 2026-12-29
-
 ### Added
 
+- CTA-861 Vendor-Specific Audio Data Blocks (extended tag `0x11`):
+  `CtaVendorSpecificAudioBlock` with a verbatim OUI/payload fallback, typed
+  Dolby Audio VSADB fields (version, headphone/height/surround/center zone
+  flags, Dolby MAT 48 kHz-only flag), the
+  `cta_vendor_specific_audio_blocks` accessor, and typed encoders that
+  preserve reserved bits and trailing vendor bytes.
+- HDMI Forum EDID Extension Override Data Block typed view (extended tag
+  `0x78`): `CtaHdmiForumEeodb` with the extension-count override and raw
+  payload, plus an encoder that preserves trailing bytes.
+- Real-hardware fixture for a Dolby Audio VSADB (Denon DON0046); the
+  existing Mi XMI27B4 fixture now asserts its typed EEODB view.
 - DisplayID Brightness Luminance Range Data Blocks (tag `0x2E`):
   `DisplayIdBrightnessLuminanceRange` with the three IEEE 754 binary16
   luminance fields, cd/m² conversion helpers, the
@@ -28,6 +37,11 @@ All notable changes to `edid-seria` are documented here.
 - Real-hardware fixtures for Dolby Vision VSVDB versions 0, 1, and 2
   (Vizio VIZ1018, Goldstar GSM0001, Dell DELA246); the existing Samsung
   SAME035 fixture now asserts its HDR10+ VSVDB fields.
+
+## [0.7.0] - 2026-12-29
+
+### Added
+
 - DisplayID vendor-specific data blocks (tag `0x7E` in 2.0, tag `0x7F` in
   1.x): `DisplayIdVendorSpecific` with the block revision, verbatim OUI
   bytes, and vendor payload; the `VendorSpecific` data-block view, the

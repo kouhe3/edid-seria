@@ -31,11 +31,12 @@ pub use error::{
 };
 pub use extensions::{
     CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
-    CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor, CtaDolbyVisionInterface,
-    CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2, CtaDolbyVisionVsvdb,
-    CtaExtendedDataBlockView, CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry, CtaHeader,
-    CtaSpeakerAllocation, CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability,
-    CtaVideoMode, CtaY420Support, DisplayIdAdaptiveSyncDescriptor, DisplayIdAnalogInterfaceType,
+    CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
+    CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2,
+    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiForumEeodb, CtaHdr10PlusVsvdb,
+    CtaHdrDynamicMetadataEntry, CtaHeader, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
+    CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode,
+    CtaY420Support, DisplayIdAdaptiveSyncDescriptor, DisplayIdAnalogInterfaceType,
     DisplayIdAspectRatio, DisplayIdBrightnessLuminanceRange, DisplayIdColorCharacteristics,
     DisplayIdColorPoint, DisplayIdColorPrimaries, DisplayIdColorSpace, DisplayIdContainerId,
     DisplayIdContentProtection, DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,

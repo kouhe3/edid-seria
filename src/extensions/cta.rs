@@ -635,6 +635,53 @@ pub enum CtaVendorSpecificVideoBlock {
     },
 }
 
+/// Dolby Audio Vendor-Specific Audio Data Block (IEEE OUI `00-D0-46`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaDolbyAudio {
+    /// VSADB version (1 + the low three bits of byte 0).
+    pub version: u8,
+    /// Headphone playback only (byte 0 bit 7).
+    pub headphone_playback_only: bool,
+    /// Height speaker zone present (byte 0 bit 6).
+    pub height_speaker_zone_present: bool,
+    /// Surround speaker zone present (byte 0 bit 5).
+    pub surround_speaker_zone_present: bool,
+    /// Center speaker zone present (byte 0 bit 4).
+    pub center_speaker_zone_present: bool,
+    /// Supports Dolby MAT PCM decoding at 48 kHz only and does not support
+    /// TrueHD (byte 1 bit 0).
+    pub mat_pcm_48khz_only: bool,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
+/// A CTA Vendor-Specific Audio Data Block (extended tag `0x11`).
+///
+/// OUI bytes are kept in wire order. Dolby Audio blocks are decoded into
+/// typed fields; any other vendor OUI keeps the OUI and remaining payload
+/// verbatim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CtaVendorSpecificAudioBlock {
+    /// Dolby Audio VSADB (IEEE OUI `00-D0-46`).
+    Dolby(CtaDolbyAudio),
+    /// Any other vendor-specific audio block.
+    Other {
+        /// IEEE OUI bytes exactly as stored in the block.
+        oui: [u8; 3],
+        /// Vendor payload bytes after the 3-byte OUI.
+        payload: Vec<u8>,
+    },
+}
+
+/// HDMI Forum EDID Extension Override Data Block (extended tag `0x78`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaHdmiForumEeodb {
+    /// EDID extension block count override.
+    pub extension_count: u8,
+    /// Original extended-tag-prefixed payload.
+    pub raw: Vec<u8>,
+}
+
 /// Typed read-only views for CTA data blocks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CtaDataBlockView {
@@ -669,6 +716,8 @@ pub enum CtaExtendedDataBlockView {
     VideoCapability(CtaVideoCapability),
     /// Vendor-Specific Video Data Block, extended tag 0x01.
     VendorSpecificVideo(CtaVendorSpecificVideoBlock),
+    /// Vendor-Specific Audio Data Block, extended tag 0x11.
+    VendorSpecificAudio(CtaVendorSpecificAudioBlock),
     /// Colorimetry Data Block, extended tag 0x05.
     Colorimetry(CtaColorimetry),
     /// CTA-861 HDR Static Metadata Data Block, extended tag 0x06.
@@ -705,6 +754,8 @@ pub enum CtaExtendedDataBlockView {
     },
     /// CTA Adaptive-Sync Data Block, extended tag 0x1A.
     AdaptiveSync(CtaAdaptiveSync),
+    /// HDMI Forum EDID Extension Override Data Block, extended tag 0x78.
+    HdmiForumEeodb(CtaHdmiForumEeodb),
     /// DisplayID Type VII Video Timing Data Block, extended tag 0x22.
     VtdbType7 {
         /// Decoded Type VII timing.
@@ -958,7 +1009,9 @@ fn write_vendor_rate(
 }
 
 const CTA_EXT_VENDOR_SPECIFIC_VIDEO: u8 = 0x01;
-const DOLBY_VISION_OUI: [u8; 3] = [0x46, 0xD0, 0x00];
+const CTA_EXT_VENDOR_SPECIFIC_AUDIO: u8 = 0x11;
+const CTA_EXT_HDMI_FORUM_EEODB: u8 = 0x78;
+const DOLBY_OUI: [u8; 3] = [0x46, 0xD0, 0x00];
 const HDR10_PLUS_OUI: [u8; 3] = [0x8B, 0x84, 0x90];
 
 fn vendor_specific_video_payload_template(
@@ -995,6 +1048,62 @@ fn vendor_specific_video_payload_template(
         });
     }
     Ok(raw.to_vec())
+}
+
+fn vendor_specific_audio_payload_template(
+    raw: &[u8],
+    expected_oui: [u8; 3],
+    minimum_payload: usize,
+) -> Result<Vec<u8>, ExtensionWriteError> {
+    if raw.first().copied() != Some(CTA_EXT_VENDOR_SPECIFIC_AUDIO) {
+        return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+            expected_tag: CTA_EXT_VENDOR_SPECIFIC_AUDIO,
+            actual_tag: raw.first().copied(),
+            length: raw.len(),
+        });
+    }
+    if raw.len() < 4 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: 4,
+        });
+    }
+    let actual_oui = [raw[1], raw[2], raw[3]];
+    if actual_oui != expected_oui {
+        return Err(ExtensionWriteError::InvalidCtaVendorOui {
+            expected: expected_oui,
+            actual: actual_oui,
+        });
+    }
+    if raw.len() < minimum_payload {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: minimum_payload,
+        });
+    }
+    Ok(raw.to_vec())
+}
+
+fn decode_dolby_audio(payload: &[u8]) -> Result<CtaDolbyAudio, ExtensionError> {
+    if payload.len() < 6 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_VENDOR_SPECIFIC_AUDIO,
+            length: payload.len(),
+            minimum: 6,
+        });
+    }
+    let flags = payload[4];
+    Ok(CtaDolbyAudio {
+        version: 1 + (flags & 0x07),
+        headphone_playback_only: flags & 0x80 != 0,
+        height_speaker_zone_present: flags & 0x40 != 0,
+        surround_speaker_zone_present: flags & 0x20 != 0,
+        center_speaker_zone_present: flags & 0x10 != 0,
+        mat_pcm_48khz_only: payload[5] & 0x01 != 0,
+        raw: payload.to_vec(),
+    })
 }
 
 fn decode_dolby_vision_chromaticity(lo: u8, hi_x: u8, hi_y: u8) -> CtaDolbyVisionChromaticity {
@@ -1197,7 +1306,7 @@ fn dolby_vision_scaled_code(
 }
 
 fn encode_dolby_vision_v0(block: &CtaDolbyVisionV0) -> Result<CtaDataBlock, ExtensionWriteError> {
-    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_VISION_OUI, 21)?;
+    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_OUI, 21)?;
     if block.target_min_pq > 0x0FFF {
         return Err(ExtensionWriteError::InvalidCtaVendorField {
             field: "target_min_pq",
@@ -1239,7 +1348,7 @@ fn encode_dolby_vision_v0(block: &CtaDolbyVisionV0) -> Result<CtaDataBlock, Exte
 }
 
 fn encode_dolby_vision_v1(block: &CtaDolbyVisionV1) -> Result<CtaDataBlock, ExtensionWriteError> {
-    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_VISION_OUI, 11)?;
+    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_OUI, 11)?;
     if !(2..=9).contains(&block.dm_version) {
         return Err(ExtensionWriteError::InvalidCtaVendorField {
             field: "dm_version",
@@ -1295,7 +1404,7 @@ fn encode_dolby_vision_v1(block: &CtaDolbyVisionV1) -> Result<CtaDataBlock, Exte
 }
 
 fn encode_dolby_vision_v2(block: &CtaDolbyVisionV2) -> Result<CtaDataBlock, ExtensionWriteError> {
-    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_VISION_OUI, 11)?;
+    let mut payload = vendor_specific_video_payload_template(&block.raw, DOLBY_OUI, 11)?;
     if !(2..=9).contains(&block.dm_version) {
         return Err(ExtensionWriteError::InvalidCtaVendorField {
             field: "dm_version",
@@ -1374,6 +1483,21 @@ fn encode_hdr10_plus(block: &CtaHdr10PlusVsvdb) -> Result<CtaDataBlock, Extensio
     payload[4] = (block.peak_luminance_index << 4)
         | (block.full_frame_peak_luminance_index << 2)
         | block.application_version;
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_dolby_audio(block: &CtaDolbyAudio) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let mut payload = vendor_specific_audio_payload_template(&block.raw, DOLBY_OUI, 6)?;
+    if !(1..=8).contains(&block.version) {
+        return Err(ExtensionWriteError::InvalidCtaVendorField { field: "version" });
+    }
+    payload[4] = (payload[4] & 0x08)
+        | (u8::from(block.headphone_playback_only) << 7)
+        | (u8::from(block.height_speaker_zone_present) << 6)
+        | (u8::from(block.surround_speaker_zone_present) << 5)
+        | (u8::from(block.center_speaker_zone_present) << 4)
+        | (block.version - 1);
+    payload[5] = (payload[5] & 0xFE) | u8::from(block.mat_pcm_48khz_only);
     Ok(CtaDataBlock { tag: 7, payload })
 }
 
@@ -1475,6 +1599,19 @@ impl CtaDataBlockView {
                     })
                 }
             },
+            Self::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(block)) => match block {
+                CtaVendorSpecificAudioBlock::Dolby(audio) => encode_dolby_audio(audio),
+                CtaVendorSpecificAudioBlock::Other { oui, payload } => {
+                    let mut encoded = Vec::with_capacity(payload.len() + 4);
+                    encoded.push(CTA_EXT_VENDOR_SPECIFIC_AUDIO);
+                    encoded.extend_from_slice(oui);
+                    encoded.extend_from_slice(payload);
+                    Ok(CtaDataBlock {
+                        tag: 7,
+                        payload: encoded,
+                    })
+                }
+            },
             Self::Extended(CtaExtendedDataBlockView::AdaptiveSync(adaptive_sync)) => {
                 if adaptive_sync.raw.len() < 4 || adaptive_sync.raw.first().copied() != Some(0x1A) {
                     return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
@@ -1496,6 +1633,25 @@ impl CtaDataBlockView {
                 payload[1] = adaptive_sync.flags;
                 payload[2] = adaptive_sync.min_refresh_hz;
                 payload[3] = adaptive_sync.max_refresh_hz;
+                Ok(CtaDataBlock { tag: 7, payload })
+            }
+            Self::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(eeodb)) => {
+                if eeodb.raw.first().copied() != Some(CTA_EXT_HDMI_FORUM_EEODB) {
+                    return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+                        expected_tag: CTA_EXT_HDMI_FORUM_EEODB,
+                        actual_tag: eeodb.raw.first().copied(),
+                        length: eeodb.raw.len(),
+                    });
+                }
+                if eeodb.raw.len() < 2 {
+                    return Err(ExtensionWriteError::CtaPayloadTooShort {
+                        tag: 7,
+                        length: eeodb.raw.len(),
+                        minimum: 2,
+                    });
+                }
+                let mut payload = eeodb.raw.clone();
+                payload[1] = eeodb.extension_count;
                 Ok(CtaDataBlock { tag: 7, payload })
             }
             Self::Extended(CtaExtendedDataBlockView::VtdbType7 { timing, extra }) => {
@@ -2057,7 +2213,7 @@ impl CtaDataBlock {
                 let oui = [self.payload[1], self.payload[2], self.payload[3]];
                 let vendor = &self.payload[4..];
                 let block = match oui {
-                    DOLBY_VISION_OUI => {
+                    DOLBY_OUI => {
                         if vendor.is_empty() {
                             return Err(ExtensionError::TruncatedExtendedDataBlock {
                                 extended_tag,
@@ -2217,6 +2373,29 @@ impl CtaDataBlock {
                     raw: self.payload.clone(),
                 },
             )),
+            0x11 => {
+                if self.payload.len() < 4 {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 4,
+                    });
+                }
+                let oui = [self.payload[1], self.payload[2], self.payload[3]];
+                let vendor = &self.payload[4..];
+                let block = match oui {
+                    DOLBY_OUI => {
+                        CtaVendorSpecificAudioBlock::Dolby(decode_dolby_audio(&self.payload)?)
+                    }
+                    _ => CtaVendorSpecificAudioBlock::Other {
+                        oui,
+                        payload: vendor.to_vec(),
+                    },
+                };
+                Ok(CtaDataBlockView::Extended(
+                    CtaExtendedDataBlockView::VendorSpecificAudio(block),
+                ))
+            }
             0x1A => {
                 if self.payload.len() < 4 {
                     return Err(ExtensionError::TruncatedExtendedDataBlock {
@@ -2319,6 +2498,21 @@ impl CtaDataBlock {
                     CtaExtendedDataBlockView::VtdbTypeX {
                         timings: super::decode_type_x_timings(&timing_block)?,
                     },
+                ))
+            }
+            0x78 => {
+                if self.payload.len() < 2 {
+                    return Err(ExtensionError::TruncatedExtendedDataBlock {
+                        extended_tag,
+                        length: self.payload.len(),
+                        minimum: 2,
+                    });
+                }
+                Ok(CtaDataBlockView::Extended(
+                    CtaExtendedDataBlockView::HdmiForumEeodb(CtaHdmiForumEeodb {
+                        extension_count: self.payload[1],
+                        raw: self.payload.clone(),
+                    }),
                 ))
             }
             extended_tag => Ok(CtaDataBlockView::Extended(

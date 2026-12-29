@@ -34,8 +34,10 @@ CRU-style display override tools.
    plus raw DTD flag round-trips; the legacy timing view remains progressive-only.
  - **Extension writers** — `CtaDataBlockView::to_data_block` encodes the
    modeled CTA typed views (including representable vendor tails, vendor-specific
-   video blocks with Dolby Vision/HDR10+ decoding, and DisplayID Type VII/X
-   VTDBs), while raw CTA blocks remain available for unknown or reserved data.
+   video blocks with Dolby Vision/HDR10+ decoding, vendor-specific audio blocks
+   with Dolby Audio decoding, the HDMI Forum EEODB override, and DisplayID
+   Type VII/X VTDBs), while raw CTA blocks remain available for unknown or
+   reserved data.
    CTA capability flags/header and DTD collections can be edited with checked
    mutation APIs.
    `DisplayIdDataBlockView::to_data_block` and

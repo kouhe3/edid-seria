@@ -6,11 +6,12 @@ mod cta;
 
 pub use cta::{
     CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
-    CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor, CtaDolbyVisionInterface,
-    CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2, CtaDolbyVisionVsvdb,
-    CtaExtendedDataBlockView, CtaHdr10PlusVsvdb, CtaHdrDynamicMetadataEntry, CtaHeader,
-    CtaSpeakerAllocation, CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability,
-    CtaVideoMode, CtaY420Support,
+    CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
+    CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionV1, CtaDolbyVisionV2,
+    CtaDolbyVisionVsvdb, CtaExtendedDataBlockView, CtaHdmiForumEeodb, CtaHdr10PlusVsvdb,
+    CtaHdrDynamicMetadataEntry, CtaHeader, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
+    CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode,
+    CtaY420Support,
 };
 
 /// Recognized kind of an EDID extension block.
@@ -6329,6 +6330,26 @@ impl EdidBlock {
         Ok(vendors)
     }
 
+    /// Read all CTA-861 Vendor-Specific Audio Data Blocks (extended tag `0x11`).
+    pub fn cta_vendor_specific_audio_blocks(
+        &self,
+    ) -> Result<Vec<CtaVendorSpecificAudioBlock>, ExtensionError> {
+        let blocks = self.cta_data_blocks()?;
+        let mut vendors = Vec::new();
+        for block in blocks {
+            if block.tag != 7 || block.payload.first().copied() != Some(0x11) {
+                continue;
+            }
+            if let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+                vendor,
+            )) = block.view()?
+            {
+                vendors.push(vendor);
+            }
+        }
+        Ok(vendors)
+    }
+
     /// Read the extension block count declared by an HDMI Forum EDID
     /// Extension Override Data Block (CTA-861 extended tag `0x78`).
     ///
@@ -6599,23 +6620,23 @@ fn parse_cta_data_blocks(
 mod tests {
     use super::{
         CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
-        CtaDataBlockView, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
+        CtaDataBlockView, CtaDolbyAudio, CtaDolbyVisionChromaticity, CtaDolbyVisionDeepColor,
         CtaDolbyVisionInterface, CtaDolbyVisionV0, CtaDolbyVisionVsvdb, CtaExtendedDataBlockView,
-        CtaHdr10PlusVsvdb, CtaSpeakerAllocation, CtaVendorSpecificBlock,
-        CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode, CtaY420Support,
-        DisplayIdAnalogInterfaceType, DisplayIdAspectRatio, DisplayIdBrightnessLuminanceRange,
-        DisplayIdColorCharacteristics, DisplayIdColorPoint, DisplayIdColorPrimaries,
-        DisplayIdColorSpace, DisplayIdContentProtection, DisplayIdCtaVicTimings,
-        DisplayIdDataBlock, DisplayIdDataBlockView, DisplayIdDefaultOrientation,
-        DisplayIdDetailedTiming, DisplayIdDeviceTechnology, DisplayIdDisplayDeviceData,
-        DisplayIdDisplayInterface, DisplayIdDisplayParameters, DisplayIdDynamicVideoTimingRange,
-        DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
-        DisplayIdInterfaceType, DisplayIdOperatingMode, DisplayIdProductIdentification,
-        DisplayIdRotationCapability, DisplayIdScanDirection, DisplayIdSpreadSpectrum,
-        DisplayIdStereo3d, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
-        DisplayIdTransferCharacteristics, DisplayIdTransferCurve, DisplayIdTypeXTiming,
-        DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation,
-        ExtensionError, ExtensionKind, ExtensionWriteError,
+        CtaHdmiForumEeodb, CtaHdr10PlusVsvdb, CtaSpeakerAllocation, CtaVendorSpecificAudioBlock,
+        CtaVendorSpecificBlock, CtaVendorSpecificVideoBlock, CtaVideoCapability, CtaVideoMode,
+        CtaY420Support, DisplayIdAnalogInterfaceType, DisplayIdAspectRatio,
+        DisplayIdBrightnessLuminanceRange, DisplayIdColorCharacteristics, DisplayIdColorPoint,
+        DisplayIdColorPrimaries, DisplayIdColorSpace, DisplayIdContentProtection,
+        DisplayIdCtaVicTimings, DisplayIdDataBlock, DisplayIdDataBlockView,
+        DisplayIdDefaultOrientation, DisplayIdDetailedTiming, DisplayIdDeviceTechnology,
+        DisplayIdDisplayDeviceData, DisplayIdDisplayInterface, DisplayIdDisplayParameters,
+        DisplayIdDynamicVideoTimingRange, DisplayIdFormulaTiming, DisplayIdHeader,
+        DisplayIdInterfaceFeatures, DisplayIdInterfaceType, DisplayIdOperatingMode,
+        DisplayIdProductIdentification, DisplayIdRotationCapability, DisplayIdScanDirection,
+        DisplayIdSpreadSpectrum, DisplayIdStereo3d, DisplayIdSubpixelLayout,
+        DisplayIdTiledDisplayTopology, DisplayIdTransferCharacteristics, DisplayIdTransferCurve,
+        DisplayIdTypeXTiming, DisplayIdVendorSpecific, DisplayIdVesaDmtTimings,
+        DisplayIdZeroPixelLocation, ExtensionError, ExtensionKind, ExtensionWriteError,
     };
     use crate::edid::EdidBlock;
 
@@ -10223,6 +10244,242 @@ mod tests {
         assert!(matches!(
             vendors[1],
             CtaVendorSpecificVideoBlock::DolbyVision(CtaDolbyVisionVsvdb::V2(_))
+        ));
+    }
+
+    #[test]
+    fn cta_vendor_specific_audio_blocks_decode_dolby_other_and_errors() {
+        // Real Denon block: version 1, all zone flags and MAT PCM set.
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x11, 0x46, 0xD0, 0x00, 0xF0, 0x01],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+            CtaVendorSpecificAudioBlock::Dolby(dolby),
+        )) = &view
+        else {
+            panic!("expected Dolby VSADB view");
+        };
+        assert_eq!(dolby.version, 1);
+        assert!(dolby.headphone_playback_only);
+        assert!(dolby.height_speaker_zone_present);
+        assert!(dolby.surround_speaker_zone_present);
+        assert!(dolby.center_speaker_zone_present);
+        assert!(dolby.mat_pcm_48khz_only);
+        assert_eq!(dolby.raw, block.payload);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // Editing preserves the reserved flag bit and trailing bytes.
+        let raw_block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x11, 0x46, 0xD0, 0x00, 0x08, 0xA0, 0x55],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+            CtaVendorSpecificAudioBlock::Dolby(mut edited),
+        )) = raw_block.view().unwrap()
+        else {
+            panic!("expected Dolby VSADB view");
+        };
+        assert_eq!(edited.version, 1);
+        assert!(!edited.headphone_playback_only);
+        assert!(!edited.mat_pcm_48khz_only);
+        edited.version = 8;
+        edited.headphone_playback_only = true;
+        edited.surround_speaker_zone_present = true;
+        edited.mat_pcm_48khz_only = true;
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+            CtaVendorSpecificAudioBlock::Dolby(edited.clone()),
+        ))
+        .to_data_block()
+        .unwrap();
+        assert_eq!(
+            encoded.payload,
+            vec![0x11, 0x46, 0xD0, 0x00, 0xAF, 0xA1, 0x55]
+        );
+
+        // Unrepresentable versions and malformed raw templates are rejected.
+        for version in [0, 9] {
+            let bad = CtaDolbyAudio {
+                version,
+                ..edited.clone()
+            };
+            assert!(matches!(
+                CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+                    CtaVendorSpecificAudioBlock::Dolby(bad)
+                ))
+                .to_data_block(),
+                Err(ExtensionWriteError::InvalidCtaVendorField { field: "version" })
+            ));
+        }
+        let wrong_tag = CtaDolbyAudio {
+            raw: vec![0x01, 0x46, 0xD0, 0x00, 0x00, 0x00],
+            ..edited.clone()
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+                CtaVendorSpecificAudioBlock::Dolby(wrong_tag)
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+                expected_tag: 0x11,
+                actual_tag: Some(0x01),
+                length: 6,
+            })
+        ));
+        let wrong_oui = CtaDolbyAudio {
+            raw: vec![0x11, 0x00, 0x00, 0x00, 0x00, 0x00],
+            ..edited.clone()
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+                CtaVendorSpecificAudioBlock::Dolby(wrong_oui)
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaVendorOui {
+                expected: [0x46, 0xD0, 0x00],
+                actual: [0x00, 0x00, 0x00],
+            })
+        ));
+        let short_raw = CtaDolbyAudio {
+            raw: vec![0x11, 0x46, 0xD0, 0x00, 0x00],
+            ..edited.clone()
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+                CtaVendorSpecificAudioBlock::Dolby(short_raw)
+            ))
+            .to_data_block(),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 5,
+                minimum: 6,
+            })
+        ));
+
+        // Unknown vendor OUIs keep their OUI and payload verbatim.
+        let other = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x11, 0x04, 0x03, 0x02, 0x10, 0x11],
+        };
+        let other_view = other.view().unwrap();
+        assert!(matches!(
+            &other_view,
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::VendorSpecificAudio(
+                CtaVendorSpecificAudioBlock::Other { oui, payload }
+            )) if *oui == [0x04, 0x03, 0x02] && *payload == vec![0x10, 0x11]
+        ));
+        assert_eq!(other_view.to_data_block().unwrap(), other);
+
+        // Truncated views report the extended tag and minimum size.
+        for (payload, length, minimum) in [
+            (vec![0x11, 0x46, 0xD0], 3, 4),
+            (vec![0x11, 0x46, 0xD0, 0x00, 0x70], 5, 6),
+        ] {
+            assert!(matches!(
+                CtaDataBlock { tag: 7, payload }.view(),
+                Err(ExtensionError::TruncatedExtendedDataBlock {
+                    extended_tag: 0x11,
+                    length: actual,
+                    minimum: actual_min,
+                }) if actual == length && actual_min == minimum
+            ));
+        }
+
+        // Accessor collects both Dolby and other-vendor blocks.
+        let blocks = vec![
+            block,
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x0E, 0x10],
+            },
+            other,
+        ];
+        let edid_block = EdidBlock::from_cta_data_blocks_and_timings(3, &blocks, &[]).unwrap();
+        let vendors = edid_block.cta_vendor_specific_audio_blocks().unwrap();
+        assert_eq!(vendors.len(), 2);
+        assert!(matches!(
+            &vendors[0],
+            CtaVendorSpecificAudioBlock::Dolby(audio) if audio.version == 1
+        ));
+        assert!(matches!(
+            vendors[1],
+            CtaVendorSpecificAudioBlock::Other {
+                oui: [0x04, 0x03, 0x02],
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn cta_hdmi_forum_eeodb_view_and_roundtrip() {
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x78, 0x02],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(eeodb)) = &view
+        else {
+            panic!("expected HdmiForumEeodb view");
+        };
+        assert_eq!(eeodb.extension_count, 2);
+        assert_eq!(eeodb.raw, vec![0x78, 0x02]);
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        // Editing the count preserves trailing bytes.
+        let with_tail = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x78, 0x02, 0xAA, 0xBB],
+        };
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(mut eeodb)) =
+            with_tail.view().unwrap()
+        else {
+            panic!("expected HdmiForumEeodb view");
+        };
+        eeodb.extension_count = 5;
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(eeodb))
+            .to_data_block()
+            .unwrap();
+        assert_eq!(encoded.payload, vec![0x78, 0x05, 0xAA, 0xBB]);
+
+        // Truncated views and malformed raw templates are rejected.
+        assert!(matches!(
+            CtaDataBlock {
+                tag: 7,
+                payload: vec![0x78],
+            }
+            .view(),
+            Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: 0x78,
+                length: 1,
+                minimum: 2,
+            })
+        ));
+        let wrong_tag = CtaHdmiForumEeodb {
+            extension_count: 2,
+            raw: vec![0x22, 0x02],
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(wrong_tag))
+                .to_data_block(),
+            Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+                expected_tag: 0x78,
+                actual_tag: Some(0x22),
+                length: 2,
+            })
+        ));
+        let short_raw = CtaHdmiForumEeodb {
+            extension_count: 2,
+            raw: vec![0x78],
+        };
+        assert!(matches!(
+            CtaDataBlockView::Extended(CtaExtendedDataBlockView::HdmiForumEeodb(short_raw))
+                .to_data_block(),
+            Err(ExtensionWriteError::CtaPayloadTooShort {
+                tag: 7,
+                length: 1,
+                minimum: 2,
+            })
         ));
     }
 
