@@ -48,9 +48,10 @@ CRU-style display override tools.
    timings, Type III short (CVT) timings, Type V short timings, Type VI
    detailed timings, Type X formula timings, VESA DMT and CTA VIC timing
    bitmaps, vendor-specific blocks, Display Device Data, Display Interface,
-   Interface Power Sequencing, Transfer Characteristics, Adaptive Sync,
-   ContainerID, Brightness Luminance Range, embedded CTA, and unknown raw
-   blocks;
+   Interface Power Sequencing, Transfer Characteristics, Product Serial Number
+   and General Purpose ASCII String blocks, Stereo Display Interface,
+   Adaptive Sync, ContainerID, Brightness Luminance Range, embedded CTA, and
+   unknown raw blocks;
    `DisplayIdDataBlock::encode` remains the raw block writer.
  - **High-level display inspection** — convenient `Edid` helpers (`monitor_name()`, `serial_number()`, `preferred_timing()`, `all_detailed_timings()`) that aggregate Base and CTA extension descriptors.
  - **Modeline and Hex interoperability** — X11/xrandr Modeline string formatting and
@@ -120,7 +121,9 @@ DisplayID typed views have encoders for Product Identification, Display
 Parameters, Type I/Type VII detailed timing, Type II/III/V/VI timings,
 enumerated and formula timings, VESA DMT and CTA VIC timing bitmaps,
 vendor-specific blocks, Display Device Data, Display Interface, Interface Power
-Sequencing, Transfer Characteristics, embedded CTA, and unknown blocks.
+Sequencing, Transfer Characteristics, Product Serial Number and General Purpose
+ASCII String blocks, Stereo Display Interface, embedded CTA, and unknown
+blocks.
 `DisplayIdDataBlockView::to_data_block_with_tag` selects the 1.x/2.x tag when
 that distinction matters; the shorthand `to_data_block` chooses a canonical
 tag. `DisplayIdDataBlock::encode` and raw collection constructors remain

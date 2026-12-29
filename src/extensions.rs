@@ -434,6 +434,188 @@ pub struct DisplayIdType6Timing {
     pub size_info: Option<DisplayIdType6SizeInfo>,
 }
 
+/// DisplayID 1.x Product Serial Number (tag `0x0A`) or General Purpose ASCII
+/// String (tag `0x0B`) payload.
+///
+/// The payload is stored verbatim because DisplayID strings are commonly
+/// newline-terminated and space-padded, and malformed devices may emit
+/// non-UTF-8 bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdStringBlock {
+    /// Exact raw payload bytes.
+    pub bytes: Vec<u8>,
+}
+
+impl DisplayIdStringBlock {
+    /// Return the payload as a UTF-8 string, or `None` if it is not valid UTF-8.
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(&self.bytes).ok()
+    }
+
+    /// Return a lossy UTF-8 view of the payload, replacing invalid sequences.
+    #[must_use]
+    pub fn lossy(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.bytes)
+    }
+}
+
+/// Stereoscopic 3D timing applicability of a DisplayID Stereo Display
+/// Interface Data Block (revision bits 7..6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdStereoTimingScope {
+    /// Timings that explicitly report 3D capability (code 0).
+    Explicit3d,
+    /// Timings that explicitly report 3D capability together with the timing
+    /// codes listed in the block (code 1).
+    Explicit3dWithListedCodes,
+    /// All listed timings (code 2).
+    AllListedTimings,
+    /// Only the timing codes listed in the block (code 3).
+    OnlyListedCodes,
+}
+
+impl DisplayIdStereoTimingScope {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::Explicit3d,
+            1 => Self::Explicit3dWithListedCodes,
+            2 => Self::AllListedTimings,
+            _ => Self::OnlyListedCodes,
+        }
+    }
+
+    /// Return the two-bit revision encoding.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        match self {
+            Self::Explicit3d => 0,
+            Self::Explicit3dWithListedCodes => 1,
+            Self::AllListedTimings => 2,
+            Self::OnlyListedCodes => 3,
+        }
+    }
+
+    /// Return whether the block carries timing-code descriptors after the
+    /// stereo interface method block (revision bit 6).
+    #[must_use]
+    pub const fn has_timing_codes(self) -> bool {
+        matches!(
+            self,
+            Self::Explicit3dWithListedCodes | Self::OnlyListedCodes
+        )
+    }
+}
+
+/// Mirroring mode of a DisplayID Dual Interface stereo method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIdStereoMirroring {
+    /// No mirroring (code 0).
+    None,
+    /// Left/right mirroring (code 1).
+    LeftRight,
+    /// Top/bottom mirroring (code 2).
+    TopBottom,
+    /// Reserved mirroring code (code 3).
+    Reserved,
+}
+
+impl DisplayIdStereoMirroring {
+    const fn from_code(code: u8) -> Self {
+        match code & 0x03 {
+            0 => Self::None,
+            1 => Self::LeftRight,
+            2 => Self::TopBottom,
+            _ => Self::Reserved,
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::LeftRight => 1,
+            Self::TopBottom => 2,
+            Self::Reserved => 3,
+        }
+    }
+}
+
+/// Stereo interface method carried by a DisplayID Stereo Display Interface
+/// Data Block (tag `0x10` or `0x27`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayIdStereoMethod {
+    /// Frame/field sequential stereo (method code 0).
+    FieldSequential {
+        /// Parameter bit 0: `true` selects 0/1 L/R polarity, `false` selects 1/0.
+        lr_polarity_0_1: bool,
+    },
+    /// Side-by-side stereo (method code 1).
+    SideBySide {
+        /// Parameter bit 0: `true` when the left half carries the right-eye view.
+        right_eye_in_left_half: bool,
+    },
+    /// Pixel-interleaved stereo (method code 2).
+    PixelInterleaved {
+        /// Eight-byte interleave mask; each byte describes one row.
+        pattern: [u8; 8],
+    },
+    /// Dual-interface stereo (method code 3).
+    DualInterface {
+        /// Parameter bit 0: `true` when this interface carries the right-eye view.
+        right_eye: bool,
+        /// Mirroring mode (parameter bits 2..1).
+        mirroring: DisplayIdStereoMirroring,
+    },
+    /// Multi-view stereo (method code 4).
+    MultiView {
+        /// Number of views (parameter byte 0).
+        views: u8,
+        /// Interleaving method code (parameter byte 1).
+        interleaving_method: u8,
+    },
+    /// Stacked-frame stereo (method code 5).
+    StackedFrame {
+        /// Parameter bit 0: `true` when the top half carries the right-eye view.
+        right_eye_in_top_half: bool,
+    },
+    /// Proprietary stereo method (method code `0xFF`) with raw parameters.
+    Proprietary {
+        /// Method-specific parameter bytes.
+        parameters: Vec<u8>,
+    },
+    /// Reserved stereo method code with raw parameters.
+    Reserved {
+        /// Method code (`6..=0xFE`).
+        code: u8,
+        /// Method-specific parameter bytes.
+        parameters: Vec<u8>,
+    },
+}
+
+/// One timing-code descriptor group in a DisplayID Stereo Display Interface
+/// Data Block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdStereoTimingCodeGroup {
+    /// Timing-code type in bits 7..6: 0 = DMT, 1 = CTA VIC, 2 = HDMI VIC,
+    /// 3 = reserved.
+    pub code_type: u8,
+    /// One-byte timing codes in source order (up to 31).
+    pub codes: Vec<u8>,
+}
+
+/// Typed DisplayID Stereo Display Interface Data Block (tag `0x10` in
+/// DisplayID 1.x, tag `0x27` in DisplayID 2.x).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdStereoInterface {
+    /// Stereoscopic 3D timing applicability (revision bits 7..6).
+    pub timing_scope: DisplayIdStereoTimingScope,
+    /// Stereo interface method.
+    pub method: DisplayIdStereoMethod,
+    /// Timing-code descriptor groups in source order. Empty unless
+    /// [`DisplayIdStereoTimingScope::has_timing_codes`] is true.
+    pub timing_codes: Vec<DisplayIdStereoTimingCodeGroup>,
+}
+
 /// Typed DisplayID 1.x or 2.x Display Parameters Data Block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayIdDisplayParameters {
@@ -2089,6 +2271,21 @@ pub enum DisplayIdDataBlockView {
         /// Decoded color characteristics.
         characteristics: DisplayIdColorCharacteristics,
     },
+    /// DisplayID 1.x Product Serial Number Data Block (Tag 0x0A).
+    ProductSerialNumber {
+        /// Decoded serial string payload.
+        serial: DisplayIdStringBlock,
+    },
+    /// DisplayID 1.x General Purpose ASCII String Data Block (Tag 0x0B).
+    GeneralPurposeAsciiString {
+        /// Decoded application-defined string payload.
+        text: DisplayIdStringBlock,
+    },
+    /// DisplayID Stereo Display Interface Data Block (Tag 0x10 or 0x27).
+    StereoInterface {
+        /// Decoded stereo viewing method and listed timing codes.
+        interface: DisplayIdStereoInterface,
+    },
     /// DisplayID Type I (1.x) or Type VII (2.x) detailed timings.
     DetailedTiming {
         /// Timing entries in source order.
@@ -2547,6 +2744,20 @@ pub enum ExtensionWriteError {
         /// Description of the invalid layout.
         reason: &'static str,
     },
+    /// A DisplayID Stereo Display Interface field is out of its representable range.
+    InvalidDisplayIdStereoField {
+        /// Field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u32,
+        /// Maximum representable value.
+        maximum: u32,
+    },
+    /// A DisplayID Stereo Display Interface layout cannot be encoded.
+    InvalidDisplayIdStereoLayout {
+        /// Description of the invalid layout.
+        reason: &'static str,
+    },
     /// A DisplayID data-block layout cannot be re-read while re-ordering.
     InvalidDisplayIdLayout {
         /// Underlying read error.
@@ -2817,6 +3028,18 @@ impl std::fmt::Display for ExtensionWriteError {
                 f,
                 "DisplayID color characteristics block is not encodable: {reason}"
             ),
+            Self::InvalidDisplayIdStereoField {
+                field,
+                value,
+                maximum,
+            } => write!(
+                f,
+                "DisplayID stereo interface field {field} value {value} exceeds maximum {maximum}"
+            ),
+            Self::InvalidDisplayIdStereoLayout { reason } => write!(
+                f,
+                "DisplayID stereo interface block is not encodable: {reason}"
+            ),
             Self::InvalidDisplayIdLayout { source } => {
                 write!(f, "DisplayID data-block layout is invalid: {source}")
             }
@@ -2881,6 +3104,19 @@ impl DisplayIdDataBlock {
             }),
             0x02 => Ok(DisplayIdDataBlockView::ColorCharacteristics {
                 characteristics: decode_color_characteristics(self)?,
+            }),
+            0x0A => Ok(DisplayIdDataBlockView::ProductSerialNumber {
+                serial: DisplayIdStringBlock {
+                    bytes: self.payload.clone(),
+                },
+            }),
+            0x0B => Ok(DisplayIdDataBlockView::GeneralPurposeAsciiString {
+                text: DisplayIdStringBlock {
+                    bytes: self.payload.clone(),
+                },
+            }),
+            0x10 | 0x27 => Ok(DisplayIdDataBlockView::StereoInterface {
+                interface: decode_stereo_interface(self)?,
             }),
             0x03 => Ok(DisplayIdDataBlockView::DetailedTiming {
                 timings: decode_detailed_timings(self, true)?,
@@ -2978,6 +3214,9 @@ impl DisplayIdDataBlockView {
             Self::DisplayParameters { .. } => 0x21,
             Self::DisplayParameters1x { .. } => 0x01,
             Self::ColorCharacteristics { .. } => 0x02,
+            Self::ProductSerialNumber { .. } => 0x0A,
+            Self::GeneralPurposeAsciiString { .. } => 0x0B,
+            Self::StereoInterface { .. } => 0x27,
             Self::DetailedTiming { timings } => {
                 if timings.is_empty() {
                     0x22
@@ -3184,6 +3423,25 @@ impl DisplayIdDataBlockView {
                         | 1,
                     payload,
                 })
+            }
+            Self::ProductSerialNumber { serial } if tag == 0x0A => {
+                check_display_id_payload_length(serial.bytes.len())?;
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload: serial.bytes.clone(),
+                })
+            }
+            Self::GeneralPurposeAsciiString { text } if tag == 0x0B => {
+                check_display_id_payload_length(text.bytes.len())?;
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload: text.bytes.clone(),
+                })
+            }
+            Self::StereoInterface { interface } if matches!(tag, 0x10 | 0x27) => {
+                encode_stereo_interface(interface, tag)
             }
             Self::DetailedTiming { timings } if matches!(tag, 0x03 | 0x22) => {
                 if timings.is_empty() {
@@ -4050,6 +4308,83 @@ impl DisplayIdDataBlockView {
             _ => Err(ExtensionWriteError::InvalidDisplayIdTag { tag }),
         }
     }
+}
+
+fn encode_stereo_interface(
+    interface: &DisplayIdStereoInterface,
+    tag: u8,
+) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
+    let (method_code, parameters) = match &interface.method {
+        DisplayIdStereoMethod::FieldSequential { lr_polarity_0_1 } => {
+            (0, vec![u8::from(*lr_polarity_0_1)])
+        }
+        DisplayIdStereoMethod::SideBySide {
+            right_eye_in_left_half,
+        } => (1, vec![u8::from(*right_eye_in_left_half)]),
+        DisplayIdStereoMethod::PixelInterleaved { pattern } => (2, pattern.to_vec()),
+        DisplayIdStereoMethod::DualInterface {
+            right_eye,
+            mirroring,
+        } => (3, vec![u8::from(*right_eye) | (mirroring.code() << 1)]),
+        DisplayIdStereoMethod::MultiView {
+            views,
+            interleaving_method,
+        } => (4, vec![*views, *interleaving_method]),
+        DisplayIdStereoMethod::StackedFrame {
+            right_eye_in_top_half,
+        } => (5, vec![u8::from(*right_eye_in_top_half)]),
+        DisplayIdStereoMethod::Proprietary { parameters } => (0xFF, parameters.clone()),
+        DisplayIdStereoMethod::Reserved { code, parameters } => {
+            if *code <= 5 || *code == 0xFF {
+                return Err(ExtensionWriteError::InvalidDisplayIdStereoLayout {
+                    reason: "reserved stereo method uses a defined method code",
+                });
+            }
+            (*code, parameters.clone())
+        }
+    };
+    let method_block_len = 1 + parameters.len();
+    if method_block_len > usize::from(u8::MAX) {
+        return Err(ExtensionWriteError::InvalidDisplayIdStereoField {
+            field: "method_block_length",
+            value: method_block_len as u32,
+            maximum: u32::from(u8::MAX),
+        });
+    }
+    let mut payload = Vec::with_capacity(method_block_len + 1);
+    payload.push(method_block_len as u8);
+    payload.push(method_code);
+    payload.extend_from_slice(&parameters);
+    if interface.timing_scope.has_timing_codes() {
+        for group in &interface.timing_codes {
+            if group.code_type > 3 {
+                return Err(ExtensionWriteError::InvalidDisplayIdStereoField {
+                    field: "code_type",
+                    value: u32::from(group.code_type),
+                    maximum: 3,
+                });
+            }
+            if group.codes.len() > 31 {
+                return Err(ExtensionWriteError::InvalidDisplayIdStereoField {
+                    field: "timing_code_count",
+                    value: group.codes.len() as u32,
+                    maximum: 31,
+                });
+            }
+            payload.push((group.code_type << 6) | group.codes.len() as u8);
+            payload.extend_from_slice(&group.codes);
+        }
+    } else if !interface.timing_codes.is_empty() {
+        return Err(ExtensionWriteError::InvalidDisplayIdStereoLayout {
+            reason: "timing codes require a timing scope that lists them",
+        });
+    }
+    check_display_id_payload_length(payload.len())?;
+    Ok(DisplayIdDataBlock {
+        tag,
+        revision: (interface.timing_scope.bits() << 6) | 1,
+        payload,
+    })
 }
 
 fn encode_display_id_timing(
@@ -4930,6 +5265,132 @@ fn decode_product_identification(
     })
 }
 
+fn stereo_method_parameter_error(tag: u8, code: u8) -> ExtensionError {
+    ExtensionError::InvalidDisplayIdStereoInterface {
+        tag,
+        reason: match code {
+            0..=1 | 3 | 5 => "stereo method expects one parameter byte",
+            2 => "pixel-interleaved stereo method expects eight parameter bytes",
+            4 => "multi-view stereo method expects two parameter bytes",
+            _ => "reserved stereo method has invalid parameters",
+        },
+    }
+}
+
+fn decode_stereo_interface(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdStereoInterface, ExtensionError> {
+    let bytes = &block.payload;
+    if bytes.is_empty() {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: 0,
+            minimum: 2,
+            multiple: 0,
+        });
+    }
+    let method_block_len = usize::from(bytes[0]);
+    if method_block_len == 0 || 1 + method_block_len > bytes.len() {
+        return Err(ExtensionError::InvalidDisplayIdStereoInterface {
+            tag: block.tag,
+            reason: "stereo interface method block exceeds payload",
+        });
+    }
+    let code = bytes[1];
+    let parameters = &bytes[2..1 + method_block_len];
+    let method = match code {
+        0 => {
+            if parameters.len() != 1 {
+                return Err(stereo_method_parameter_error(block.tag, code));
+            }
+            DisplayIdStereoMethod::FieldSequential {
+                lr_polarity_0_1: parameters[0] & 0x01 != 0,
+            }
+        }
+        1 => {
+            if parameters.len() != 1 {
+                return Err(stereo_method_parameter_error(block.tag, code));
+            }
+            DisplayIdStereoMethod::SideBySide {
+                right_eye_in_left_half: parameters[0] & 0x01 != 0,
+            }
+        }
+        2 => {
+            if parameters.len() != 8 {
+                return Err(stereo_method_parameter_error(block.tag, code));
+            }
+            let mut pattern = [0u8; 8];
+            pattern.copy_from_slice(parameters);
+            DisplayIdStereoMethod::PixelInterleaved { pattern }
+        }
+        3 => {
+            if parameters.len() != 1 {
+                return Err(stereo_method_parameter_error(block.tag, code));
+            }
+            DisplayIdStereoMethod::DualInterface {
+                right_eye: parameters[0] & 0x01 != 0,
+                mirroring: DisplayIdStereoMirroring::from_code(parameters[0] >> 1),
+            }
+        }
+        4 => {
+            if parameters.len() != 2 {
+                return Err(stereo_method_parameter_error(block.tag, code));
+            }
+            DisplayIdStereoMethod::MultiView {
+                views: parameters[0],
+                interleaving_method: parameters[1],
+            }
+        }
+        5 => {
+            if parameters.len() != 1 {
+                return Err(stereo_method_parameter_error(block.tag, code));
+            }
+            DisplayIdStereoMethod::StackedFrame {
+                right_eye_in_top_half: parameters[0] & 0x01 != 0,
+            }
+        }
+        0xFF => DisplayIdStereoMethod::Proprietary {
+            parameters: parameters.to_vec(),
+        },
+        reserved => DisplayIdStereoMethod::Reserved {
+            code: reserved,
+            parameters: parameters.to_vec(),
+        },
+    };
+
+    let timing_scope = DisplayIdStereoTimingScope::from_bits(block.revision >> 6);
+    let mut timing_codes = Vec::new();
+    let mut offset = 1 + method_block_len;
+    if timing_scope.has_timing_codes() {
+        while offset < bytes.len() {
+            let header = bytes[offset];
+            let count = usize::from(header & 0x1F);
+            let end = offset + 1 + count;
+            if end > bytes.len() {
+                return Err(ExtensionError::InvalidDisplayIdStereoInterface {
+                    tag: block.tag,
+                    reason: "timing-code group exceeds payload",
+                });
+            }
+            timing_codes.push(DisplayIdStereoTimingCodeGroup {
+                code_type: header >> 6,
+                codes: bytes[offset + 1..end].to_vec(),
+            });
+            offset = end;
+        }
+    } else if offset != bytes.len() {
+        return Err(ExtensionError::InvalidDisplayIdStereoInterface {
+            tag: block.tag,
+            reason: "timing-code bytes require a timing scope that lists them",
+        });
+    }
+    Ok(DisplayIdStereoInterface {
+        timing_scope,
+        method,
+        timing_codes,
+    })
+}
+
 fn decode_tiled_display_topology(
     block: &DisplayIdDataBlock,
 ) -> Result<DisplayIdTiledDisplayTopology, ExtensionError> {
@@ -5437,6 +5898,13 @@ pub enum ExtensionError {
         /// Description of the invalid layout.
         reason: &'static str,
     },
+    /// A DisplayID Stereo Display Interface block is malformed.
+    InvalidDisplayIdStereoInterface {
+        /// DisplayID data-block tag.
+        tag: u8,
+        /// Description of the invalid layout.
+        reason: &'static str,
+    },
     /// A DisplayID Display Interface payload is not exactly 10 bytes.
     InvalidDisplayIdDisplayInterfaceLength {
         /// Actual payload length.
@@ -5632,6 +6100,10 @@ impl std::fmt::Display for ExtensionError {
             Self::InvalidDisplayIdTransferCurve { offset, reason } => write!(
                 f,
                 "DisplayID transfer curve at offset {offset} is invalid: {reason}"
+            ),
+            Self::InvalidDisplayIdStereoInterface { tag, reason } => write!(
+                f,
+                "DisplayID stereo interface block tag 0x{tag:02X} is invalid: {reason}"
             ),
             Self::InvalidDisplayIdDisplayInterfaceLength { length } => write!(
                 f,
@@ -6086,6 +6558,57 @@ impl EdidBlock {
             }
         }
         Ok(characteristics)
+    }
+
+    /// Read all 1.x Product Serial Number Data Blocks (Tag `0x0A`).
+    pub fn display_id_product_serial_numbers(
+        &self,
+    ) -> Result<Vec<DisplayIdStringBlock>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut serials = Vec::new();
+        for block in blocks {
+            if block.tag != 0x0A {
+                continue;
+            }
+            if let DisplayIdDataBlockView::ProductSerialNumber { serial } = block.view()? {
+                serials.push(serial);
+            }
+        }
+        Ok(serials)
+    }
+
+    /// Read all 1.x General Purpose ASCII String Data Blocks (Tag `0x0B`).
+    pub fn display_id_general_purpose_strings(
+        &self,
+    ) -> Result<Vec<DisplayIdStringBlock>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut strings = Vec::new();
+        for block in blocks {
+            if block.tag != 0x0B {
+                continue;
+            }
+            if let DisplayIdDataBlockView::GeneralPurposeAsciiString { text } = block.view()? {
+                strings.push(text);
+            }
+        }
+        Ok(strings)
+    }
+
+    /// Read all Stereo Display Interface Data Blocks (Tag `0x10` or `0x27`).
+    pub fn display_id_stereo_interfaces(
+        &self,
+    ) -> Result<Vec<DisplayIdStereoInterface>, ExtensionError> {
+        let blocks = self.display_id_data_blocks()?;
+        let mut interfaces = Vec::new();
+        for block in blocks {
+            if !matches!(block.tag, 0x10 | 0x27) {
+                continue;
+            }
+            if let DisplayIdDataBlockView::StereoInterface { interface } = block.view()? {
+                interfaces.push(interface);
+            }
+        }
+        Ok(interfaces)
     }
 
     /// Read all Tiled Display Topology blocks from DisplayID extension blocks.
@@ -6825,7 +7348,9 @@ mod tests {
         DisplayIdFormulaTiming, DisplayIdHeader, DisplayIdInterfaceFeatures,
         DisplayIdInterfaceType, DisplayIdOperatingMode, DisplayIdProductIdentification,
         DisplayIdRotationCapability, DisplayIdScanDirection, DisplayIdSpreadSpectrum,
-        DisplayIdStereo3d, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
+        DisplayIdStereo3d, DisplayIdStereoInterface, DisplayIdStereoMethod,
+        DisplayIdStereoMirroring, DisplayIdStereoTimingCodeGroup, DisplayIdStereoTimingScope,
+        DisplayIdStringBlock, DisplayIdSubpixelLayout, DisplayIdTiledDisplayTopology,
         DisplayIdTransferCharacteristics, DisplayIdTransferCurve, DisplayIdTypeXTiming,
         DisplayIdVendorSpecific, DisplayIdVesaDmtTimings, DisplayIdZeroPixelLocation,
         ExtensionError, ExtensionKind, ExtensionWriteError,
@@ -12753,5 +13278,372 @@ mod tests {
         assert_eq!(block.raw[4], 3);
         assert_eq!(block.display_id_data_blocks().unwrap()[0].tag, 0x56);
         assert_eq!(block.validate(), Ok(()));
+    }
+
+    #[test]
+    fn display_id_string_blocks_roundtrip_and_are_accessible() {
+        let serial_bytes = b"SN-42\n         ".to_vec();
+        let text_bytes = b"APP TEXT\n".to_vec();
+        let serial_block = DisplayIdDataBlock {
+            tag: 0x0A,
+            revision: 0,
+            payload: serial_bytes.clone(),
+        };
+        let text_block = DisplayIdDataBlock {
+            tag: 0x0B,
+            revision: 0,
+            payload: text_bytes.clone(),
+        };
+        let serial_view = serial_block.view().unwrap();
+        let DisplayIdDataBlockView::ProductSerialNumber { serial } = &serial_view else {
+            panic!("expected ProductSerialNumber view");
+        };
+        assert_eq!(serial.bytes, serial_bytes);
+        assert_eq!(serial.as_str(), Some("SN-42\n         "));
+        assert_eq!(serial_view.to_data_block().unwrap(), serial_block);
+        assert!(matches!(
+            serial_view.to_data_block_with_tag(0x0B),
+            Err(ExtensionWriteError::InvalidDisplayIdTag { tag: 0x0B })
+        ));
+
+        let text_view = text_block.view().unwrap();
+        let DisplayIdDataBlockView::GeneralPurposeAsciiString { text } = &text_view else {
+            panic!("expected GeneralPurposeAsciiString view");
+        };
+        assert_eq!(text.bytes, text_bytes);
+        assert_eq!(text.as_str(), Some("APP TEXT\n"));
+        assert_eq!(text_view.to_data_block().unwrap(), text_block);
+        assert!(matches!(
+            text_view.to_data_block_with_tag(0x0A),
+            Err(ExtensionWriteError::InvalidDisplayIdTag { tag: 0x0A })
+        ));
+
+        // Non-UTF-8 payloads stay lossless and use the lossy helper.
+        let invalid = DisplayIdDataBlock {
+            tag: 0x0A,
+            revision: 0,
+            payload: vec![0xFF, 0x0A],
+        };
+        let DisplayIdDataBlockView::ProductSerialNumber { serial } = invalid.view().unwrap() else {
+            panic!("expected ProductSerialNumber view");
+        };
+        assert!(serial.as_str().is_none());
+        assert!(serial.lossy().contains('\u{FFFD}'));
+
+        let block = EdidBlock::from_display_id_data_blocks(0x13, 3, 0, &[serial_block, text_block])
+            .unwrap();
+        assert_eq!(
+            block.display_id_product_serial_numbers().unwrap(),
+            vec![DisplayIdStringBlock {
+                bytes: b"SN-42\n         ".to_vec()
+            }]
+        );
+        assert_eq!(
+            block.display_id_general_purpose_strings().unwrap(),
+            vec![DisplayIdStringBlock {
+                bytes: b"APP TEXT\n".to_vec()
+            }]
+        );
+    }
+
+    #[test]
+    fn display_id_stereo_interface_decodes_methods_and_timing_codes() {
+        let field_sequential = DisplayIdDataBlock {
+            tag: 0x10,
+            revision: 0x01,
+            payload: vec![0x02, 0x00, 0x01],
+        };
+        let view = field_sequential.view().unwrap();
+        let DisplayIdDataBlockView::StereoInterface { interface } = &view else {
+            panic!("expected StereoInterface view");
+        };
+        assert_eq!(
+            interface,
+            &DisplayIdStereoInterface {
+                timing_scope: DisplayIdStereoTimingScope::Explicit3d,
+                method: DisplayIdStereoMethod::FieldSequential {
+                    lr_polarity_0_1: true,
+                },
+                timing_codes: vec![],
+            }
+        );
+        assert_eq!(view.to_data_block_with_tag(0x10).unwrap(), field_sequential);
+        assert_eq!(
+            view.to_data_block().unwrap(),
+            DisplayIdDataBlock {
+                tag: 0x27,
+                revision: 0x01,
+                payload: vec![0x02, 0x00, 0x01],
+            }
+        );
+
+        // Revision 0x41: explicit-3D scope plus listed timing codes.
+        let with_codes = DisplayIdDataBlock {
+            tag: 0x27,
+            revision: 0x41,
+            payload: vec![0x02, 0x03, 0x03, 0x42, 0x10, 0x61, 0x01, 0x1C],
+        };
+        let view = with_codes.view().unwrap();
+        let DisplayIdDataBlockView::StereoInterface { interface } = &view else {
+            panic!("expected StereoInterface view");
+        };
+        assert_eq!(
+            interface.timing_scope,
+            DisplayIdStereoTimingScope::Explicit3dWithListedCodes
+        );
+        assert_eq!(
+            interface.method,
+            DisplayIdStereoMethod::DualInterface {
+                right_eye: true,
+                mirroring: DisplayIdStereoMirroring::LeftRight,
+            }
+        );
+        assert_eq!(
+            interface.timing_codes,
+            vec![
+                DisplayIdStereoTimingCodeGroup {
+                    code_type: 1,
+                    codes: vec![0x10, 0x61],
+                },
+                DisplayIdStereoTimingCodeGroup {
+                    code_type: 0,
+                    codes: vec![0x1C],
+                },
+            ]
+        );
+        assert_eq!(view.to_data_block_with_tag(0x27).unwrap(), with_codes);
+        assert_eq!(view.to_data_block_with_tag(0x10).unwrap().revision, 0x41);
+
+        // Pixel-interleaved method with eight mask rows.
+        let pixel = DisplayIdDataBlock {
+            tag: 0x27,
+            revision: 0x81, // All listed timings, revision 1.
+            payload: vec![0x09, 0x02, 1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let view = pixel.view().unwrap();
+        let DisplayIdDataBlockView::StereoInterface { interface } = &view else {
+            panic!("expected StereoInterface view");
+        };
+        assert_eq!(
+            interface.timing_scope,
+            DisplayIdStereoTimingScope::AllListedTimings
+        );
+        assert_eq!(
+            interface.method,
+            DisplayIdStereoMethod::PixelInterleaved {
+                pattern: [1, 2, 3, 4, 5, 6, 7, 8],
+            }
+        );
+        assert_eq!(view.to_data_block_with_tag(0x27).unwrap(), pixel);
+
+        // Remaining methods, including proprietary and reserved parameter bytes.
+        let cases = [
+            (
+                vec![0x02, 0x01, 0x00],
+                DisplayIdStereoMethod::SideBySide {
+                    right_eye_in_left_half: false,
+                },
+            ),
+            (
+                vec![0x03, 0x04, 0x04, 0x07],
+                DisplayIdStereoMethod::MultiView {
+                    views: 0x04,
+                    interleaving_method: 0x07,
+                },
+            ),
+            (
+                vec![0x02, 0x05, 0x01],
+                DisplayIdStereoMethod::StackedFrame {
+                    right_eye_in_top_half: true,
+                },
+            ),
+            (
+                vec![0x03, 0xFF, 0xAA, 0xBB],
+                DisplayIdStereoMethod::Proprietary {
+                    parameters: vec![0xAA, 0xBB],
+                },
+            ),
+            (
+                vec![0x02, 0x7E, 0x55],
+                DisplayIdStereoMethod::Reserved {
+                    code: 0x7E,
+                    parameters: vec![0x55],
+                },
+            ),
+        ];
+        for (payload, method) in cases {
+            let block = DisplayIdDataBlock {
+                tag: 0x10,
+                revision: 0x01,
+                payload,
+            };
+            let view = block.view().unwrap();
+            let DisplayIdDataBlockView::StereoInterface { interface } = &view else {
+                panic!("expected StereoInterface view");
+            };
+            assert_eq!(interface.method, method);
+            assert_eq!(view.to_data_block_with_tag(0x10).unwrap(), block);
+        }
+
+        let block = EdidBlock::from_display_id_data_blocks(
+            0x20,
+            2,
+            0,
+            &[
+                field_sequential,
+                DisplayIdDataBlock {
+                    tag: 0x27,
+                    revision: 0x01,
+                    payload: vec![0x02, 0x01, 0x01],
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(block.display_id_stereo_interfaces().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn display_id_stereo_interface_rejects_malformed_and_unencodable_views() {
+        let malformed = [
+            (
+                DisplayIdDataBlock {
+                    tag: 0x10,
+                    revision: 0x01,
+                    payload: vec![],
+                },
+                "length",
+            ),
+            (
+                DisplayIdDataBlock {
+                    tag: 0x10,
+                    revision: 0x01,
+                    payload: vec![0x00],
+                },
+                "payload",
+            ),
+            (
+                DisplayIdDataBlock {
+                    tag: 0x10,
+                    revision: 0x01,
+                    payload: vec![0x03, 0x00, 0x01],
+                },
+                "payload",
+            ),
+            (
+                DisplayIdDataBlock {
+                    tag: 0x10,
+                    revision: 0x01,
+                    payload: vec![0x03, 0x02, 1, 2],
+                },
+                "parameter",
+            ),
+            (
+                DisplayIdDataBlock {
+                    tag: 0x10,
+                    revision: 0x01,
+                    payload: vec![0x02, 0x00, 0x01, 0x00],
+                },
+                "timing",
+            ),
+            (
+                DisplayIdDataBlock {
+                    tag: 0x10,
+                    revision: 0x41,
+                    payload: vec![0x02, 0x00, 0x01, 0x05, 0x10],
+                },
+                "timing",
+            ),
+        ];
+        for (block, expected) in malformed {
+            let error = block.view().unwrap_err();
+            let message = error.to_string();
+            assert!(
+                message.contains(expected),
+                "unexpected error for {block:?}: {message}"
+            );
+            assert!(matches!(
+                error,
+                ExtensionError::InvalidDisplayIdDataBlockLength { .. }
+                    | ExtensionError::InvalidDisplayIdStereoInterface { .. }
+            ));
+        }
+
+        let base = DisplayIdStereoInterface {
+            timing_scope: DisplayIdStereoTimingScope::Explicit3dWithListedCodes,
+            method: DisplayIdStereoMethod::FieldSequential {
+                lr_polarity_0_1: false,
+            },
+            timing_codes: vec![DisplayIdStereoTimingCodeGroup {
+                code_type: 4,
+                codes: vec![],
+            }],
+        };
+        let view = DisplayIdDataBlockView::StereoInterface { interface: base };
+        assert!(matches!(
+            view.to_data_block_with_tag(0x27),
+            Err(ExtensionWriteError::InvalidDisplayIdStereoField {
+                field: "code_type",
+                value: 4,
+                maximum: 3,
+            })
+        ));
+        let view = DisplayIdDataBlockView::StereoInterface {
+            interface: DisplayIdStereoInterface {
+                timing_scope: DisplayIdStereoTimingScope::Explicit3dWithListedCodes,
+                method: DisplayIdStereoMethod::FieldSequential {
+                    lr_polarity_0_1: false,
+                },
+                timing_codes: vec![DisplayIdStereoTimingCodeGroup {
+                    code_type: 0,
+                    codes: vec![0; 32],
+                }],
+            },
+        };
+        assert!(matches!(
+            view.to_data_block_with_tag(0x27),
+            Err(ExtensionWriteError::InvalidDisplayIdStereoField {
+                field: "timing_code_count",
+                value: 32,
+                maximum: 31,
+            })
+        ));
+        let view = DisplayIdDataBlockView::StereoInterface {
+            interface: DisplayIdStereoInterface {
+                timing_scope: DisplayIdStereoTimingScope::Explicit3d,
+                method: DisplayIdStereoMethod::FieldSequential {
+                    lr_polarity_0_1: false,
+                },
+                timing_codes: vec![DisplayIdStereoTimingCodeGroup {
+                    code_type: 1,
+                    codes: vec![16],
+                }],
+            },
+        };
+        assert_eq!(
+            view.to_data_block_with_tag(0x27),
+            Err(ExtensionWriteError::InvalidDisplayIdStereoLayout {
+                reason: "timing codes require a timing scope that lists them",
+            })
+        );
+        let view = DisplayIdDataBlockView::StereoInterface {
+            interface: DisplayIdStereoInterface {
+                timing_scope: DisplayIdStereoTimingScope::Explicit3dWithListedCodes,
+                method: DisplayIdStereoMethod::Reserved {
+                    code: 1,
+                    parameters: vec![],
+                },
+                timing_codes: vec![],
+            },
+        };
+        assert_eq!(
+            view.to_data_block_with_tag(0x27),
+            Err(ExtensionWriteError::InvalidDisplayIdStereoLayout {
+                reason: "reserved stereo method uses a defined method code",
+            })
+        );
+        assert_eq!(
+            view.to_data_block_with_tag(0x0B),
+            Err(ExtensionWriteError::InvalidDisplayIdTag { tag: 0x0B })
+        );
     }
 }

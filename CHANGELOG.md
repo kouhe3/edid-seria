@@ -6,6 +6,17 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- DisplayID Product Serial Number (`0x0A`) and General Purpose ASCII String
+  (`0x0B`) Data Blocks: `DisplayIdStringBlock` preserves raw string bytes with
+  UTF-8/lossy helpers, typed views and encoders, and
+  `display_id_product_serial_numbers` / `display_id_general_purpose_strings`
+  accessors.
+- DisplayID Stereo Display Interface Data Blocks (`0x10` in 1.x, `0x27` in
+  2.x): `DisplayIdStereoInterface` decodes the timing scope, field-sequential,
+  side-by-side, pixel-interleaved, dual-interface, multi-view, stacked-frame,
+  proprietary, and reserved stereo methods, plus listed timing-code groups
+  (`DisplayIdStereoTimingCodeGroup`), with a typed encoder and
+  `display_id_stereo_interfaces` accessor.
 - CTA-861 Video Format Preference Data Block typed view (extended tag `0x0D`):
   `CtaVideoFormatPreference` with the Short Video Reference list, a
   `CtaVideoFormatPreferenceReference` classifier for VIC/DTD/reserved SVRs,
