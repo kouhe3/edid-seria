@@ -6,6 +6,21 @@ All notable changes to `edid-seria` are documented here.
 
 ### Added
 
+- CTA-861 Native Video Resolution Data Block typed view (extended tag `0x08`):
+  `CtaNativeVideoResolution` with the Short Video Reference classifier,
+  optional image-size fields in millimetres or 0.1 mm units, the
+  `cta_native_video_resolutions` accessor, and an encoder preserving reserved
+  flags and trailing bytes.
+- DisplayID Type VIII VTDB support inside CTA-861 extensions (extended tag
+  `0x23`): `CtaVtdbType8` decodes one- and two-byte DMT/CTA VIC/HDMI VIC
+  timing codes, YCbCr 4:2:0 support, the `cta_vtdb_type8_blocks` accessor, and
+  a typed encoder.
+- HDMI Forum Source-Based Tone Mapping Data Block typed view (extended tag
+  `0x7A`): `CtaHdmiForumSbtm` with version, General RDM support, optional
+  D-RDM fields (HGIG D-RDM selection, MaxRGB, explicit/BT.709/ST 2113/BT.2020
+  gamut, optional chromaticities and brightness tone-mapping points), helper
+  conversions to cd/m², the `cta_hdmi_forum_sbtm_blocks` accessor, and a typed
+  encoder.
 - DisplayID Product Serial Number (`0x0A`) and General Purpose ASCII String
   (`0x0B`) Data Blocks: `DisplayIdStringBlock` preserves raw string bytes with
   UTF-8/lossy helpers, typed views and encoders, and

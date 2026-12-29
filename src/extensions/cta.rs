@@ -965,6 +965,8 @@ pub enum CtaExtendedDataBlockView {
         /// Original extended-tag-prefixed payload.
         raw: Vec<u8>,
     },
+    /// CTA Native Video Resolution Data Block, extended tag 0x08.
+    NativeVideoResolution(CtaNativeVideoResolution),
     /// CTA-861 HDMI Audio Data Block, extended tag 0x12.
     HdmiAudio(CtaHdmiAudio),
     /// CTA Adaptive-Sync Data Block, extended tag 0x1A.
@@ -982,11 +984,15 @@ pub enum CtaExtendedDataBlockView {
         /// Descriptor bytes after the 20-byte Type VII timing.
         extra: Vec<u8>,
     },
+    /// DisplayID Type VIII Video Timing Data Block, extended tag 0x23.
+    VtdbType8(CtaVtdbType8),
     /// DisplayID Type X Video Timing Data Block, extended tag 0x2A.
     VtdbTypeX {
         /// Formula-based timing descriptors in source order.
         timings: Vec<DisplayIdTypeXTiming>,
     },
+    /// HDMI Forum Source-Based Tone Mapping Data Block, extended tag 0x7A.
+    HdmiForumSbtm(CtaHdmiForumSbtm),
     /// An unsupported CTA extended data block.
     Unknown {
         /// Extended tag code.
@@ -1030,6 +1036,324 @@ impl CtaAdaptiveSync {
             raw,
         })
     }
+}
+
+/// Image size carried by a CTA Native Video Resolution Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaNativeVideoResolutionImageSize {
+    /// Horizontal size in whole millimetres, or in 0.1 mm units when
+    /// [`CtaNativeVideoResolution::image_size_uses_millimeters`] is false.
+    pub width: u16,
+    /// Vertical size in whole millimetres, or in 0.1 mm units when
+    /// [`CtaNativeVideoResolution::image_size_uses_millimeters`] is false.
+    pub height: u16,
+}
+
+/// A CTA-861 Native Video Resolution Data Block (extended tag `0x08`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaNativeVideoResolution {
+    /// Short Video Reference of the preferred native timing (byte 0).
+    pub short_video_reference: u8,
+    /// Flags byte (byte 1); bit 0 marks a present image size, bit 7 selects
+    /// whole millimetres rather than 0.1 mm units, and other bits are preserved.
+    pub flags: u8,
+    /// Optional native image size (present when `flags` bit 0 is set).
+    pub image_size: Option<CtaNativeVideoResolutionImageSize>,
+    /// Original extended-tag-prefixed payload (`[0x08, ...]`).
+    pub raw: Vec<u8>,
+}
+
+impl CtaNativeVideoResolution {
+    /// Classify the Short Video Reference byte as a VIC, DTD number, or
+    /// reserved value.
+    #[must_use]
+    pub const fn reference(&self) -> CtaVideoFormatPreferenceReference {
+        CtaVideoFormatPreference::classify_svr(self.short_video_reference)
+    }
+
+    /// Return whether the optional image size is present.
+    #[must_use]
+    pub const fn has_image_size(&self) -> bool {
+        self.image_size.is_some()
+    }
+
+    /// Return whether image-size values are in whole millimetres (bit 7) rather
+    /// than 0.1 mm units.
+    #[must_use]
+    pub const fn image_size_uses_millimeters(&self) -> bool {
+        self.flags & 0x80 != 0
+    }
+
+    /// Return the image size in tenths of a millimetre, regardless of the
+    /// encoded unit.
+    #[must_use]
+    pub fn image_size_tenth_millimeters(&self) -> Option<(u32, u32)> {
+        self.image_size.map(|size| {
+            if self.image_size_uses_millimeters() {
+                (u32::from(size.width) * 10, u32::from(size.height) * 10)
+            } else {
+                (u32::from(size.width), u32::from(size.height))
+            }
+        })
+    }
+}
+
+/// DisplayID Type VIII enumerated timing data carried by CTA extended tag
+/// `0x23`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaVtdbType8 {
+    /// Timing code space in revision bits 7..6: 0 = DMT, 1 = CTA VIC,
+    /// 2 = HDMI VIC, 3 = reserved.
+    pub code_type: u8,
+    /// Timing code width in bytes (1 or 2; revision bit 3 selects two bytes).
+    pub code_size: u8,
+    /// YCbCr 4:2:0 support advertised by revision bit 5.
+    pub ycbcr420: bool,
+    /// Timing codes in source order.
+    pub codes: Vec<u16>,
+}
+
+/// General RDM support advertised by an HDMI Forum Source-Based Tone Mapping
+/// Data Block (extended tag `0x7A`, header bits 6..5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaSbtmGrdmSupport {
+    /// Does not support a General RDM format (code 0).
+    NotSupported,
+    /// Supports an SDR-range General RDM format (code 1).
+    SdrRange,
+    /// Supports an HDR-range General RDM format (code 2).
+    HdrRange,
+    /// Reserved code 3.
+    Reserved,
+}
+
+impl CtaSbtmGrdmSupport {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::NotSupported,
+            1 => Self::SdrRange,
+            2 => Self::HdrRange,
+            _ => Self::Reserved,
+        }
+    }
+
+    const fn bits(self) -> u8 {
+        match self {
+            Self::NotSupported => 0,
+            Self::SdrRange => 1,
+            Self::HdrRange => 2,
+            Self::Reserved => 3,
+        }
+    }
+}
+
+/// HGIG D-RDM selection in an HDMI Forum Source-Based Tone Mapping Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaSbtmHgigDrdm {
+    /// HGIG D-RDM is not used (code 0); explicit brightness fields follow.
+    NotUsed,
+    /// HGIG D-RDM with `PBnits[0] = 600 cd/m²` (code 1).
+    Pbnits600,
+    /// HGIG D-RDM with `PBnits[0] = 1000 cd/m²` (code 2).
+    Pbnits1000,
+    /// HGIG D-RDM with `PBnits[0] = 4000 cd/m²` (code 3).
+    Pbnits4000,
+    /// HGIG D-RDM with `PBnits[0] = 10000 cd/m²` (code 4).
+    Pbnits10000,
+    /// Reserved code (`5..=7`).
+    Reserved(u8),
+}
+
+impl CtaSbtmHgigDrdm {
+    const fn from_code(code: u8) -> Self {
+        match code & 0x07 {
+            0 => Self::NotUsed,
+            1 => Self::Pbnits600,
+            2 => Self::Pbnits1000,
+            3 => Self::Pbnits4000,
+            4 => Self::Pbnits10000,
+            other => Self::Reserved(other),
+        }
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::NotUsed => 0,
+            Self::Pbnits600 => 1,
+            Self::Pbnits1000 => 2,
+            Self::Pbnits4000 => 3,
+            Self::Pbnits10000 => 4,
+            Self::Reserved(code) => code & 0x07,
+        }
+    }
+
+    /// Return whether an HGIG D-RDM value is selected (non-zero code).
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::NotUsed)
+    }
+}
+
+/// Gamut description in an HDMI Forum Source-Based Tone Mapping Data Block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtaSbtmGamut {
+    /// Explicit chromaticities follow in the block (code 0).
+    Explicit,
+    /// Rec. ITU-R BT.709 (code 1).
+    Bt709,
+    /// SMPTE ST 2113 (code 2).
+    St2113,
+    /// Rec. ITU-R BT.2020 (code 3).
+    Bt2020,
+}
+
+impl CtaSbtmGamut {
+    const fn from_bits(value: u8) -> Self {
+        match value & 0x03 {
+            0 => Self::Explicit,
+            1 => Self::Bt709,
+            2 => Self::St2113,
+            _ => Self::Bt2020,
+        }
+    }
+
+    const fn bits(self) -> u8 {
+        match self {
+            Self::Explicit => 0,
+            Self::Bt709 => 1,
+            Self::St2113 => 2,
+            Self::Bt2020 => 3,
+        }
+    }
+}
+
+/// One CIE xy chromaticity point in an SBTM explicit gamut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaSbtmChromaticityPoint {
+    /// Raw little-endian x coordinate (scaled by `0.00002`).
+    pub x_raw: u16,
+    /// Raw little-endian y coordinate (scaled by `0.00002`).
+    pub y_raw: u16,
+}
+
+impl CtaSbtmChromaticityPoint {
+    /// Decoded x coordinate.
+    #[must_use]
+    pub fn x(&self) -> f32 {
+        f32::from(self.x_raw) * 0.000_02
+    }
+
+    /// Decoded y coordinate.
+    #[must_use]
+    pub fn y(&self) -> f32 {
+        f32::from(self.y_raw) * 0.000_02
+    }
+}
+
+/// Explicit primary and white chromaticities in an SBTM D-RDM block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaSbtmChromaticities {
+    /// Red primary.
+    pub red: CtaSbtmChromaticityPoint,
+    /// Green primary.
+    pub green: CtaSbtmChromaticityPoint,
+    /// Blue primary.
+    pub blue: CtaSbtmChromaticityPoint,
+    /// White point.
+    pub white: CtaSbtmChromaticityPoint,
+}
+
+/// One SBTM tone-mapping point (P0..P3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaSbtmTonePoint {
+    /// Raw percentage-of-peak-brightness byte.
+    pub percentage_raw: u8,
+    /// Raw peak-brightness byte (PQ value shifted left by 1).
+    pub peak_brightness_raw: u8,
+}
+
+impl CtaSbtmTonePoint {
+    /// Decode the percentage of peak brightness (`100 * (m/64) * 10^-e`).
+    #[must_use]
+    pub fn percentage(&self) -> f32 {
+        100.0
+            * (f32::from(self.percentage_raw >> 2) / 64.0)
+            * 10f32.powi(-i32::from(self.percentage_raw & 0x03))
+    }
+
+    /// Decode the peak brightness in cd/m².
+    #[must_use]
+    pub fn peak_brightness_nits(&self) -> f32 {
+        sbtm_pq_to_nits(f32::from(self.peak_brightness_raw) * 2.0 / 4095.0)
+    }
+}
+
+/// Explicit brightness fields carried by a non-HGIG SBTM D-RDM block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaSbtmBrightness {
+    /// Raw minimum-brightness byte (PQ code shifted left by 1).
+    pub min_brightness_10_raw: u8,
+    /// Raw peak-brightness byte (PQ code shifted left by 4).
+    pub peak_brightness_100_raw: u8,
+    /// Optional tone-mapping points P0..P3 in source order.
+    pub tone_mapping_points: Vec<CtaSbtmTonePoint>,
+}
+
+impl CtaSbtmBrightness {
+    /// Decode the minimum brightness at 10% in cd/m².
+    #[must_use]
+    pub fn min_brightness_10_nits(&self) -> f32 {
+        sbtm_pq_to_nits(f32::from(self.min_brightness_10_raw) * 2.0 / 4095.0)
+    }
+
+    /// Decode the peak brightness at 100% in cd/m².
+    #[must_use]
+    pub fn peak_brightness_100_nits(&self) -> f32 {
+        sbtm_pq_to_nits(f32::from(self.peak_brightness_100_raw) * 16.0 / 4095.0)
+    }
+}
+
+/// D-RDM fields in an HDMI Forum Source-Based Tone Mapping Data Block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaSbtmDrdm {
+    /// Whether the "Use HGIG D-RDM" flag (byte 1 bit 4) is set.
+    pub use_hgig_drdm: bool,
+    /// HGIG D-RDM preset selection (byte 1 bits 2..0).
+    pub hgig_drdm: CtaSbtmHgigDrdm,
+    /// MaxRGB flag (byte 1 bit 5).
+    pub max_rgb: bool,
+    /// Gamut description (byte 1 bits 7..6).
+    pub gamut: CtaSbtmGamut,
+    /// Explicit chromaticities; present exactly for [`CtaSbtmGamut::Explicit`].
+    pub chromaticities: Option<CtaSbtmChromaticities>,
+    /// Explicit brightness fields; present exactly when HGIG D-RDM is not used.
+    pub brightness: Option<CtaSbtmBrightness>,
+}
+
+/// An HDMI Forum Source-Based Tone Mapping Data Block (extended tag `0x7A`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CtaHdmiForumSbtm {
+    /// SBTM block version (header bits 3..0).
+    pub version: u8,
+    /// General RDM support (header bits 6..5).
+    pub grdm_support: CtaSbtmGrdmSupport,
+    /// Optional D-RDM fields; present when header bit 7 is set.
+    pub drdm: Option<CtaSbtmDrdm>,
+}
+
+fn sbtm_pq_to_nits(pq: f32) -> f32 {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = 128.0 * (2523.0 / 4096.0);
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = 32.0 * (2413.0 / 4096.0);
+    const C3: f32 = 32.0 * (2392.0 / 4096.0);
+    let e = pq.max(0.0).powf(1.0 / M2);
+    let v = (e - C1).max(0.0);
+    let denominator = C2 - C3 * e;
+    if denominator <= 0.0 {
+        return 0.0;
+    }
+    (v / denominator).powf(1.0 / M1) * 10_000.0
 }
 
 /// Resolved CTA-861 YCbCr 4:2:0 video capabilities for a CTA data collection.
@@ -1232,6 +1556,9 @@ const CTA_EXT_VENDOR_SPECIFIC_AUDIO: u8 = 0x11;
 const CTA_EXT_INFO_FRAME_DATA_BLOCK: u8 = 0x20;
 const CTA_EXT_HDMI_FORUM_EEODB: u8 = 0x78;
 const CTA_EXT_HDMI_FORUM_SCDB: u8 = 0x79;
+const CTA_EXT_NATIVE_VIDEO_RESOLUTION: u8 = 0x08;
+const CTA_EXT_VTDB_TYPE_8: u8 = 0x23;
+const CTA_EXT_HDMI_FORUM_SBTM: u8 = 0x7A;
 const DOLBY_OUI: [u8; 3] = [0x46, 0xD0, 0x00];
 const HDR10_PLUS_OUI: [u8; 3] = [0x8B, 0x84, 0x90];
 
@@ -1471,6 +1798,201 @@ fn decode_hdmi_forum_sink_capability(
         dsc_max_slices: body.get(8).copied(),
         dsc_total_chunk_kbytes: body.get(9).copied(),
         raw: payload.to_vec(),
+    })
+}
+
+fn decode_native_video_resolution(
+    payload: &[u8],
+) -> Result<CtaNativeVideoResolution, ExtensionError> {
+    if payload.len() < 2 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_NATIVE_VIDEO_RESOLUTION,
+            length: payload.len(),
+            minimum: 2,
+        });
+    }
+    let flags = payload.get(2).copied().unwrap_or(0);
+    let image_size = if flags & 0x01 != 0 {
+        if payload.len() < 7 {
+            return Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: CTA_EXT_NATIVE_VIDEO_RESOLUTION,
+                length: payload.len(),
+                minimum: 7,
+            });
+        }
+        Some(CtaNativeVideoResolutionImageSize {
+            width: u16::from_le_bytes([payload[3], payload[4]]),
+            height: u16::from_le_bytes([payload[5], payload[6]]),
+        })
+    } else {
+        None
+    };
+    Ok(CtaNativeVideoResolution {
+        short_video_reference: payload[1],
+        flags,
+        image_size,
+        raw: payload.to_vec(),
+    })
+}
+
+fn decode_vtdb_type8(payload: &[u8]) -> Result<CtaVtdbType8, ExtensionError> {
+    if payload.len() < 3 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_VTDB_TYPE_8,
+            length: payload.len(),
+            minimum: 3,
+        });
+    }
+    let revision = payload[1];
+    let code_type = revision >> 6;
+    let ycbcr420 = revision & 0x20 != 0;
+    let code_size = if revision & 0x08 != 0 { 2u8 } else { 1u8 };
+    let code_bytes = &payload[2..];
+    let width = usize::from(code_size);
+    if code_bytes.is_empty() || !code_bytes.len().is_multiple_of(width) {
+        return Err(ExtensionError::InvalidCtaVtdbLength {
+            extended_tag: CTA_EXT_VTDB_TYPE_8,
+            length: payload.len(),
+            reason: "Type VIII timing-code bytes do not match the declared code width",
+        });
+    }
+    let codes = code_bytes
+        .chunks_exact(width)
+        .map(|chunk| {
+            if width == 1 {
+                u16::from(chunk[0])
+            } else {
+                u16::from_le_bytes([chunk[0], chunk[1]])
+            }
+        })
+        .collect();
+    Ok(CtaVtdbType8 {
+        code_type,
+        code_size,
+        ycbcr420,
+        codes,
+    })
+}
+
+fn decode_sbtm_chromaticity(bytes: &[u8]) -> CtaSbtmChromaticityPoint {
+    CtaSbtmChromaticityPoint {
+        x_raw: u16::from_le_bytes([bytes[0], bytes[1]]),
+        y_raw: u16::from_le_bytes([bytes[2], bytes[3]]),
+    }
+}
+
+fn decode_hdmi_forum_sbtm(payload: &[u8]) -> Result<CtaHdmiForumSbtm, ExtensionError> {
+    let body = &payload[1..];
+    if body.is_empty() {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_HDMI_FORUM_SBTM,
+            length: payload.len(),
+            minimum: 2,
+        });
+    }
+    let header = body[0];
+    let version = header & 0x0F;
+    let grdm_support = CtaSbtmGrdmSupport::from_bits((header >> 5) & 0x03);
+    if header & 0x80 == 0 {
+        if body.len() != 1 {
+            return Err(ExtensionError::InvalidCtaSbtmLayout {
+                reason: "trailing bytes without a D-RDM section",
+            });
+        }
+        return Ok(CtaHdmiForumSbtm {
+            version,
+            grdm_support,
+            drdm: None,
+        });
+    }
+    if body.len() < 2 {
+        return Err(ExtensionError::TruncatedExtendedDataBlock {
+            extended_tag: CTA_EXT_HDMI_FORUM_SBTM,
+            length: payload.len(),
+            minimum: 3,
+        });
+    }
+    let flags = body[1];
+    let use_hgig_drdm = flags & 0x10 != 0;
+    let hgig_drdm = CtaSbtmHgigDrdm::from_code(flags & 0x07);
+    let max_rgb = flags & 0x20 != 0;
+    let gamut = CtaSbtmGamut::from_bits(flags >> 6);
+    let mut offset = 2usize;
+    let chromaticities = if matches!(gamut, CtaSbtmGamut::Explicit) {
+        if body.len() < offset + 16 {
+            return Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: CTA_EXT_HDMI_FORUM_SBTM,
+                length: payload.len(),
+                minimum: 1 + offset + 16,
+            });
+        }
+        let point = |index: usize| {
+            decode_sbtm_chromaticity(&body[offset + index * 4..offset + index * 4 + 4])
+        };
+        let points = CtaSbtmChromaticities {
+            red: point(0),
+            green: point(1),
+            blue: point(2),
+            white: point(3),
+        };
+        offset += 16;
+        Some(points)
+    } else {
+        None
+    };
+    let brightness = if hgig_drdm.is_active() {
+        if offset != body.len() {
+            return Err(ExtensionError::InvalidCtaSbtmLayout {
+                reason: "trailing bytes after an active HGIG D-RDM selection",
+            });
+        }
+        None
+    } else {
+        if body.len() < offset + 2 {
+            return Err(ExtensionError::TruncatedExtendedDataBlock {
+                extended_tag: CTA_EXT_HDMI_FORUM_SBTM,
+                length: payload.len(),
+                minimum: 1 + offset + 2,
+            });
+        }
+        let min_brightness_10_raw = body[offset];
+        let peak_brightness_100_raw = body[offset + 1];
+        offset += 2;
+        let mut tone_mapping_points = Vec::new();
+        while offset < body.len() {
+            if body.len() - offset < 2 {
+                return Err(ExtensionError::InvalidCtaSbtmLayout {
+                    reason: "incomplete tone-mapping point",
+                });
+            }
+            if tone_mapping_points.len() == 4 {
+                return Err(ExtensionError::InvalidCtaSbtmLayout {
+                    reason: "more than four tone-mapping points",
+                });
+            }
+            tone_mapping_points.push(CtaSbtmTonePoint {
+                percentage_raw: body[offset],
+                peak_brightness_raw: body[offset + 1],
+            });
+            offset += 2;
+        }
+        Some(CtaSbtmBrightness {
+            min_brightness_10_raw,
+            peak_brightness_100_raw,
+            tone_mapping_points,
+        })
+    };
+    Ok(CtaHdmiForumSbtm {
+        version,
+        grdm_support,
+        drdm: Some(CtaSbtmDrdm {
+            use_hgig_drdm,
+            hgig_drdm,
+            max_rgb,
+            gamut,
+            chromaticities,
+            brightness,
+        }),
     })
 }
 
@@ -2166,6 +2688,196 @@ fn encode_hdmi_forum_sink_capability(
     Ok(CtaDataBlock { tag: 7, payload })
 }
 
+fn encode_native_video_resolution(
+    block: &CtaNativeVideoResolution,
+) -> Result<CtaDataBlock, ExtensionWriteError> {
+    let raw = &block.raw;
+    if raw.first().copied() != Some(CTA_EXT_NATIVE_VIDEO_RESOLUTION) {
+        return Err(ExtensionWriteError::InvalidCtaExtendedPayload {
+            expected_tag: CTA_EXT_NATIVE_VIDEO_RESOLUTION,
+            actual_tag: raw.first().copied(),
+            length: raw.len(),
+        });
+    }
+    if raw.len() < 2 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: 2,
+        });
+    }
+    let mut payload = raw.clone();
+    payload[1] = block.short_video_reference;
+    if payload.len() > 2 {
+        payload[2] = block.flags;
+    } else if block.flags != 0 {
+        return Err(ExtensionWriteError::CtaPayloadTooShort {
+            tag: 7,
+            length: raw.len(),
+            minimum: 3,
+        });
+    }
+    let has_image_size = block.flags & 0x01 != 0;
+    match (has_image_size, block.image_size) {
+        (true, Some(size)) => {
+            if payload.len() < 7 {
+                return Err(ExtensionWriteError::CtaPayloadTooShort {
+                    tag: 7,
+                    length: raw.len(),
+                    minimum: 7,
+                });
+            }
+            payload[3..5].copy_from_slice(&size.width.to_le_bytes());
+            payload[5..7].copy_from_slice(&size.height.to_le_bytes());
+        }
+        (true, None) => {
+            return Err(ExtensionWriteError::InvalidCtaNativeVideoResolutionLayout {
+                reason: "image-size flag is set without an image size",
+            });
+        }
+        (false, Some(_)) => {
+            return Err(ExtensionWriteError::InvalidCtaNativeVideoResolutionLayout {
+                reason: "image size requires the flags bit 0",
+            });
+        }
+        (false, None) => {}
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_vtdb_type8(block: &CtaVtdbType8) -> Result<CtaDataBlock, ExtensionWriteError> {
+    if block.code_type > 3 {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "code_type",
+            value: block.code_type,
+            maximum: 3,
+        });
+    }
+    if !matches!(block.code_size, 1 | 2) {
+        return Err(ExtensionWriteError::InvalidCtaVtdbLength {
+            extended_tag: CTA_EXT_VTDB_TYPE_8,
+            length: 2,
+            reason: "Type VIII code size must be 1 or 2 bytes",
+        });
+    }
+    if block.codes.is_empty() {
+        return Err(ExtensionWriteError::InvalidCtaVtdbLength {
+            extended_tag: CTA_EXT_VTDB_TYPE_8,
+            length: 2,
+            reason: "Type VIII block requires at least one timing code",
+        });
+    }
+    let mut revision = (block.code_type << 6) | 1;
+    if block.ycbcr420 {
+        revision |= 0x20;
+    }
+    if block.code_size == 2 {
+        revision |= 0x08;
+    }
+    let mut payload = Vec::with_capacity(2 + block.codes.len() * usize::from(block.code_size));
+    payload.push(CTA_EXT_VTDB_TYPE_8);
+    payload.push(revision);
+    for &code in &block.codes {
+        if block.code_size == 1 {
+            if code > u16::from(u8::MAX) {
+                return Err(ExtensionWriteError::InvalidCtaVtdbLength {
+                    extended_tag: CTA_EXT_VTDB_TYPE_8,
+                    length: payload.len() + 1,
+                    reason: "one-byte Type VIII timing code exceeds 0xFF",
+                });
+            }
+            payload.push(code as u8);
+        } else {
+            payload.extend_from_slice(&code.to_le_bytes());
+        }
+    }
+    if payload.len() > 0x1F {
+        return Err(ExtensionWriteError::CtaPayloadTooLong {
+            length: payload.len(),
+            maximum: 0x1F,
+        });
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
+fn encode_hdmi_forum_sbtm(block: &CtaHdmiForumSbtm) -> Result<CtaDataBlock, ExtensionWriteError> {
+    if block.version > 0x0F {
+        return Err(ExtensionWriteError::InvalidCtaField {
+            field: "version",
+            value: block.version,
+            maximum: 0x0F,
+        });
+    }
+    let header = (block.grdm_support.bits() << 5) | block.version;
+    let mut payload = vec![CTA_EXT_HDMI_FORUM_SBTM];
+    if let Some(drdm) = &block.drdm {
+        payload.push(header | 0x80);
+        payload.push(
+            (drdm.gamut.bits() << 6)
+                | (u8::from(drdm.max_rgb) << 5)
+                | (u8::from(drdm.use_hgig_drdm) << 4)
+                | drdm.hgig_drdm.code(),
+        );
+        match (drdm.gamut, drdm.chromaticities) {
+            (CtaSbtmGamut::Explicit, Some(chromaticities)) => {
+                for point in [
+                    chromaticities.red,
+                    chromaticities.green,
+                    chromaticities.blue,
+                    chromaticities.white,
+                ] {
+                    payload.extend_from_slice(&point.x_raw.to_le_bytes());
+                    payload.extend_from_slice(&point.y_raw.to_le_bytes());
+                }
+            }
+            (CtaSbtmGamut::Explicit, None) => {
+                return Err(ExtensionWriteError::InvalidCtaSbtmLayout {
+                    reason: "explicit gamut requires chromaticities",
+                });
+            }
+            (_, Some(_)) => {
+                return Err(ExtensionWriteError::InvalidCtaSbtmLayout {
+                    reason: "non-explicit gamut cannot carry chromaticities",
+                });
+            }
+            (_, None) => {}
+        }
+        if drdm.hgig_drdm.is_active() {
+            if drdm.brightness.is_some() {
+                return Err(ExtensionWriteError::InvalidCtaSbtmLayout {
+                    reason: "an active HGIG D-RDM selection cannot carry brightness fields",
+                });
+            }
+        } else {
+            let Some(brightness) = &drdm.brightness else {
+                return Err(ExtensionWriteError::InvalidCtaSbtmLayout {
+                    reason: "a non-HGIG D-RDM block requires brightness fields",
+                });
+            };
+            payload.push(brightness.min_brightness_10_raw);
+            payload.push(brightness.peak_brightness_100_raw);
+            if brightness.tone_mapping_points.len() > 4 {
+                return Err(ExtensionWriteError::InvalidCtaSbtmLayout {
+                    reason: "more than four tone-mapping points",
+                });
+            }
+            for point in &brightness.tone_mapping_points {
+                payload.push(point.percentage_raw);
+                payload.push(point.peak_brightness_raw);
+            }
+        }
+    } else {
+        payload.push(header);
+    }
+    if payload.len() > 0x1F {
+        return Err(ExtensionWriteError::CtaPayloadTooLong {
+            length: payload.len(),
+            maximum: 0x1F,
+        });
+    }
+    Ok(CtaDataBlock { tag: 7, payload })
+}
+
 impl CtaDataBlockView {
     /// Encode a typed CTA view without discarding fields represented by the view.
     pub fn to_data_block(&self) -> Result<CtaDataBlock, ExtensionWriteError> {
@@ -2325,6 +3037,9 @@ impl CtaDataBlockView {
             Self::Extended(CtaExtendedDataBlockView::HdmiForumSinkCapability(scdb)) => {
                 encode_hdmi_forum_sink_capability(scdb)
             }
+            Self::Extended(CtaExtendedDataBlockView::HdmiForumSbtm(sbtm)) => {
+                encode_hdmi_forum_sbtm(sbtm)
+            }
             Self::Extended(CtaExtendedDataBlockView::VtdbType7 { timing, extra }) => {
                 if extra.len() > 7 {
                     return Err(ExtensionWriteError::InvalidCtaVtdbLength {
@@ -2348,6 +3063,7 @@ impl CtaDataBlockView {
                 payload.extend_from_slice(extra);
                 Ok(CtaDataBlock { tag: 7, payload })
             }
+            Self::Extended(CtaExtendedDataBlockView::VtdbType8(block)) => encode_vtdb_type8(block),
             Self::Extended(CtaExtendedDataBlockView::VtdbTypeX { timings }) => {
                 let block = DisplayIdDataBlockView::TypeXTiming {
                     timings: timings.clone(),
@@ -2392,6 +3108,9 @@ impl CtaDataBlockView {
                     tag: 7,
                     payload: raw.clone(),
                 })
+            }
+            Self::Extended(CtaExtendedDataBlockView::NativeVideoResolution(block)) => {
+                encode_native_video_resolution(block)
             }
             Self::Extended(CtaExtendedDataBlockView::VideoFormatPreference(preference)) => {
                 if preference.svrs.is_empty() {
@@ -3023,6 +3742,11 @@ impl CtaDataBlock {
                     },
                 ))
             }
+            0x08 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::NativeVideoResolution(decode_native_video_resolution(
+                    &self.payload,
+                )?),
+            )),
             0x0D => {
                 if self.payload.len() < 2 {
                     return Err(ExtensionError::TruncatedExtendedDataBlock {
@@ -3160,6 +3884,9 @@ impl CtaDataBlock {
                     },
                 ))
             }
+            0x23 => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::VtdbType8(decode_vtdb_type8(&self.payload)?),
+            )),
             0x2A => {
                 let body = &self.payload[1..];
                 let Some(&revision) = body.first() else {
@@ -3219,6 +3946,9 @@ impl CtaDataBlock {
                 CtaExtendedDataBlockView::HdmiForumSinkCapability(
                     decode_hdmi_forum_sink_capability(&self.payload)?,
                 ),
+            )),
+            0x7A => Ok(CtaDataBlockView::Extended(
+                CtaExtendedDataBlockView::HdmiForumSbtm(decode_hdmi_forum_sbtm(&self.payload)?),
             )),
             extended_tag => Ok(CtaDataBlockView::Extended(
                 CtaExtendedDataBlockView::Unknown {
