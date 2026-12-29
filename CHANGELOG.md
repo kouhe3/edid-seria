@@ -4,6 +4,8 @@ All notable changes to `edid-seria` are documented here.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Added
 
 - DisplayID vendor-specific data blocks (tag `0x7E` in 2.0, tag `0x7F` in
@@ -243,7 +245,8 @@ All notable changes to `edid-seria` are documented here.
   does not promise canonical ordering or byte-for-byte output after a typed
   view is edited.
 
-[Unreleased]: https://github.com/kouhe3/edid-seria/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/kouhe3/edid-seria/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/kouhe3/edid-seria/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kouhe3/edid-seria/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kouhe3/edid-seria/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kouhe3/edid-seria/compare/v0.3.0...v0.4.0
