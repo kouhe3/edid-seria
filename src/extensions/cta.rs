@@ -1601,6 +1601,36 @@ impl CtaVesaDisplayInterface {
             Self::Reserved { code, detail } => ((code & 0x0F) << 4) | (detail & 0x0F),
         }
     }
+
+    fn validate_for_encoding(self) -> Result<(), ExtensionWriteError> {
+        let check_nibble = |field: &'static str, value: u8| {
+            if value > 0x0F {
+                Err(ExtensionWriteError::InvalidCtaField {
+                    field,
+                    value,
+                    maximum: 0x0F,
+                })
+            } else {
+                Ok(())
+            }
+        };
+        match self {
+            Self::Analog(CtaVesaAnalogInterface::Reserved(value)) => {
+                check_nibble("interface_detail", value)
+            }
+            Self::Lvds { lanes } | Self::Rsds { lanes } => check_nibble("interface_lanes", lanes),
+            Self::DviD { channels }
+            | Self::DviIDigital { channels }
+            | Self::Mddi { channels }
+            | Self::DisplayPort { channels }
+            | Self::M1Digital { channels } => check_nibble("interface_channels", channels),
+            Self::Reserved { code, detail } => {
+                check_nibble("interface_code", code)?;
+                check_nibble("interface_detail", detail)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Analog interface subtype in a CTA VESA Display Device Data Block.
@@ -3574,6 +3604,13 @@ fn encode_hdmi_forum_sbtm(block: &CtaHdmiForumSbtm) -> Result<CtaDataBlock, Exte
                 | (u8::from(drdm.use_hgig_drdm) << 4)
                 | drdm.hgig_drdm.code(),
         );
+        if let CtaSbtmHgigDrdm::Reserved(code) = drdm.hgig_drdm
+            && !(5..=7).contains(&code)
+        {
+            return Err(ExtensionWriteError::InvalidCtaSbtmLayout {
+                reason: "reserved HGIG D-RDM code must be in 5..=7",
+            });
+        }
         match (drdm.gamut, drdm.chromaticities) {
             (CtaSbtmGamut::Explicit, Some(chromaticities)) => {
                 for point in [
@@ -3760,6 +3797,7 @@ fn encode_vesa_display_device(
     };
     check_u8("interface_version_major", block.interface_version_major, 15)?;
     check_u8("interface_version_minor", block.interface_version_minor, 15)?;
+    block.interface.validate_for_encoding()?;
     check_u8("min_clock_mhz", block.min_clock_mhz, 63)?;
     if block.max_clock_mhz > 1023 {
         return Err(ExtensionWriteError::InvalidCtaU16Field {
@@ -3796,6 +3834,11 @@ fn encode_vesa_display_device(
         });
     }
     check_u8("response_time_ms", block.response_time_ms, 127)?;
+    check_u8(
+        "frame_rate_deviation_fps",
+        block.frame_rate_deviation_fps,
+        63,
+    )?;
     check_u8(
         "horizontal_overscan_percent",
         block.horizontal_overscan_percent,

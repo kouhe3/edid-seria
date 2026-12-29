@@ -3267,8 +3267,8 @@ impl DisplayIdDataBlockView {
     /// Encode this typed view using its canonical DisplayID data-block tag.
     ///
     /// Use [`Self::to_data_block_with_tag`] when preserving the 1.x/2.x tag
-    /// distinction matters for Product, Parameters, Timing, or Vendor-Specific
-    /// views.
+    /// distinction matters for Product, Parameters, Timing, Stereo, or
+    /// Vendor-Specific views.
     pub fn to_data_block(&self) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
         let tag = match self {
             Self::ProductIdentification { .. } => 0x00,
@@ -14326,6 +14326,22 @@ mod tests {
             encode(0, Some(hgig_with_brightness)),
             Err(ExtensionWriteError::InvalidCtaSbtmLayout { .. })
         ));
+        let mut invalid_reserved_hgig = base_drdm.clone();
+        invalid_reserved_hgig.hgig_drdm = CtaSbtmHgigDrdm::Reserved(8);
+        invalid_reserved_hgig.brightness = None;
+        assert_eq!(
+            encode(0, Some(invalid_reserved_hgig)),
+            Err(ExtensionWriteError::InvalidCtaSbtmLayout {
+                reason: "reserved HGIG D-RDM code must be in 5..=7",
+            })
+        );
+        let mut valid_reserved_hgig = base_drdm.clone();
+        valid_reserved_hgig.hgig_drdm = CtaSbtmHgigDrdm::Reserved(5);
+        valid_reserved_hgig.brightness = None;
+        assert_eq!(
+            encode(0, Some(valid_reserved_hgig)).unwrap().payload,
+            vec![0x7A, 0x80, 0x45]
+        );
         let mut missing_brightness = base_drdm.clone();
         missing_brightness.brightness = None;
         assert!(matches!(
@@ -14838,6 +14854,31 @@ mod tests {
         );
         assert_eq!(
             encode(&CtaVesaDisplayDevice {
+                interface: CtaVesaDisplayInterface::Lvds { lanes: 16 },
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "interface_lanes",
+                value: 16,
+                maximum: 15,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                interface: CtaVesaDisplayInterface::Reserved {
+                    code: 16,
+                    detail: 0,
+                },
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "interface_code",
+                value: 16,
+                maximum: 15,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
                 min_clock_mhz: 64,
                 ..base.clone()
             }),
@@ -14903,6 +14944,17 @@ mod tests {
                 field: "response_time_ms",
                 value: 128,
                 maximum: 127,
+            })
+        );
+        assert_eq!(
+            encode(&CtaVesaDisplayDevice {
+                frame_rate_deviation_fps: 64,
+                ..base.clone()
+            }),
+            Err(ExtensionWriteError::InvalidCtaField {
+                field: "frame_rate_deviation_fps",
+                value: 64,
+                maximum: 63,
             })
         );
         assert_eq!(
