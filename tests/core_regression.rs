@@ -1816,7 +1816,7 @@ fn displayid_typed_raw_payloads_reject_lengths_above_one_byte() {
     };
     let display_parameters = DisplayIdDataBlockView::DisplayParameters { parameters };
     assert!(matches!(
-        display_parameters.to_data_block_with_tag(0x01),
+        display_parameters.to_data_block_with_tag(0x21),
         Err(ExtensionWriteError::DisplayIdPayloadTooLong {
             length: 256,
             maximum: 121,

@@ -467,6 +467,59 @@ pub struct DisplayIdDisplayParameters {
     pub raw: Vec<u8>,
 }
 
+/// Typed DisplayID 1.x Display Parameters Data Block (Tag 0x01).
+///
+/// The 1.x block uses a 12-byte payload that predates the 29-byte DisplayID
+/// 2.0 Display Parameters layout (Tag 0x21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayIdDisplayParameters1x {
+    /// Horizontal image size in tenths of a millimetre.
+    pub horizontal_image_size_tenth_mm: u16,
+    /// Vertical image size in tenths of a millimetre.
+    pub vertical_image_size_tenth_mm: u16,
+    /// Horizontal native pixel count.
+    pub horizontal_pixel_count: u16,
+    /// Vertical native pixel count.
+    pub vertical_pixel_count: u16,
+    /// Display feature support flags (byte 8).
+    pub features: u8,
+    /// Gamma byte (byte 9): `(value + 100) / 100`; `0xFF` means unspecified.
+    pub gamma: u8,
+    /// Aspect ratio byte (byte 10): `(value + 100) / 100`.
+    pub aspect_ratio: u8,
+    /// Dynamic bpc byte (byte 11): low nibble native bpc minus 1, high nibble
+    /// overall bpc minus 1.
+    pub dynamic_bpc: u8,
+    /// Original payload bytes.
+    pub raw: Vec<u8>,
+}
+
+impl DisplayIdDisplayParameters1x {
+    /// Gamma value, or `None` when the gamma byte is `0xFF` (unspecified).
+    #[must_use]
+    pub fn gamma_value(&self) -> Option<f32> {
+        (self.gamma != 0xFF).then(|| (f32::from(self.gamma) + 100.0) / 100.0)
+    }
+
+    /// Aspect ratio value derived from the aspect ratio byte.
+    #[must_use]
+    pub fn aspect_ratio_value(&self) -> f32 {
+        (f32::from(self.aspect_ratio) + 100.0) / 100.0
+    }
+
+    /// Native dynamic bit depth in bits per component.
+    #[must_use]
+    pub const fn native_bpc(&self) -> u8 {
+        (self.dynamic_bpc & 0x0F) + 1
+    }
+
+    /// Overall dynamic bit depth in bits per component.
+    #[must_use]
+    pub const fn overall_bpc(&self) -> u8 {
+        ((self.dynamic_bpc >> 4) & 0x0F) + 1
+    }
+}
+
 /// A CIE chromaticity point from a DisplayID Color Characteristics Data Block.
 ///
 /// Coordinates are 12-bit fractions with a denominator of 4096
@@ -2019,10 +2072,15 @@ pub enum DisplayIdDataBlockView {
         /// Decoded product identification fields.
         product: DisplayIdProductIdentification,
     },
-    /// DisplayID 1.x or 2.x Display Parameters Data Block.
+    /// DisplayID 2.0 Display Parameters Data Block (Tag 0x21).
     DisplayParameters {
         /// Decoded display parameters.
         parameters: DisplayIdDisplayParameters,
+    },
+    /// DisplayID 1.x Display Parameters Data Block (Tag 0x01).
+    DisplayParameters1x {
+        /// Decoded legacy display parameters.
+        parameters: DisplayIdDisplayParameters1x,
     },
     /// DisplayID Color Characteristics Data Block (Tag 0x02).
     ColorCharacteristics {
@@ -2778,7 +2836,10 @@ impl DisplayIdDataBlock {
             0x00 | 0x20 => Ok(DisplayIdDataBlockView::ProductIdentification {
                 product: decode_product_identification(self)?,
             }),
-            0x01 | 0x21 => Ok(DisplayIdDataBlockView::DisplayParameters {
+            0x01 => Ok(DisplayIdDataBlockView::DisplayParameters1x {
+                parameters: decode_display_parameters_1x(self)?,
+            }),
+            0x21 => Ok(DisplayIdDataBlockView::DisplayParameters {
                 parameters: decode_display_parameters(self)?,
             }),
             0x02 => Ok(DisplayIdDataBlockView::ColorCharacteristics {
@@ -2877,7 +2938,8 @@ impl DisplayIdDataBlockView {
     pub fn to_data_block(&self) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
         let tag = match self {
             Self::ProductIdentification { .. } => 0x00,
-            Self::DisplayParameters { .. } => 0x01,
+            Self::DisplayParameters { .. } => 0x21,
+            Self::DisplayParameters1x { .. } => 0x01,
             Self::ColorCharacteristics { .. } => 0x02,
             Self::DetailedTiming { timings } => {
                 if timings.is_empty() {
@@ -2954,7 +3016,24 @@ impl DisplayIdDataBlockView {
                     payload,
                 })
             }
-            Self::DisplayParameters { parameters } if matches!(tag, 0x01 | 0x21) => {
+            Self::DisplayParameters1x { parameters } if tag == 0x01 => {
+                check_display_id_payload_length(12)?;
+                let mut payload = Vec::with_capacity(12);
+                payload.extend_from_slice(&parameters.horizontal_image_size_tenth_mm.to_le_bytes());
+                payload.extend_from_slice(&parameters.vertical_image_size_tenth_mm.to_le_bytes());
+                payload.extend_from_slice(&parameters.horizontal_pixel_count.to_le_bytes());
+                payload.extend_from_slice(&parameters.vertical_pixel_count.to_le_bytes());
+                payload.push(parameters.features);
+                payload.push(parameters.gamma);
+                payload.push(parameters.aspect_ratio);
+                payload.push(parameters.dynamic_bpc);
+                Ok(DisplayIdDataBlock {
+                    tag,
+                    revision: 0,
+                    payload,
+                })
+            }
+            Self::DisplayParameters { parameters } if tag == 0x21 => {
                 check_display_id_payload_length(parameters.raw.len())?;
                 if parameters.raw.len() < 29 {
                     return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
@@ -4617,6 +4696,31 @@ fn decode_display_parameters(
         min_luminance: u16::from_le_bytes([bytes[25], bytes[26]]),
         color_depth_and_technology: bytes[27],
         gamma_eotf: bytes[28],
+        raw: bytes.to_vec(),
+    })
+}
+
+fn decode_display_parameters_1x(
+    block: &DisplayIdDataBlock,
+) -> Result<DisplayIdDisplayParameters1x, ExtensionError> {
+    if block.payload.len() != 12 {
+        return Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+            tag: block.tag,
+            length: block.payload.len(),
+            minimum: 12,
+            multiple: 0,
+        });
+    }
+    let bytes = &block.payload;
+    Ok(DisplayIdDisplayParameters1x {
+        horizontal_image_size_tenth_mm: u16::from_le_bytes([bytes[0], bytes[1]]),
+        vertical_image_size_tenth_mm: u16::from_le_bytes([bytes[2], bytes[3]]),
+        horizontal_pixel_count: u16::from_le_bytes([bytes[4], bytes[5]]),
+        vertical_pixel_count: u16::from_le_bytes([bytes[6], bytes[7]]),
+        features: bytes[8],
+        gamma: bytes[9],
+        aspect_ratio: bytes[10],
+        dynamic_bpc: bytes[11],
         raw: bytes.to_vec(),
     })
 }
@@ -9736,13 +9840,87 @@ mod tests {
 
     #[test]
     fn decodes_displayid_v1_display_parameters_tag() {
+        // Real Apple 5K panel payload from DisplayID 1.3 tag 0x01 (12 bytes).
         let block = super::DisplayIdDataBlock {
             tag: 0x01,
-            revision: 1,
-            payload: vec![0; 29],
+            revision: 0,
+            payload: vec![
+                0x40, 0x17, 0x14, 0x0D, 0x00, 0x14, 0x40, 0x0B, 0x10, 0x78, 0x4E, 0xBB,
+            ],
         };
+        let view = block.view().unwrap();
+        let DisplayIdDataBlockView::DisplayParameters1x { parameters } = &view else {
+            panic!("expected DisplayParameters1x view");
+        };
+        assert_eq!(parameters.horizontal_image_size_tenth_mm, 0x1740);
+        assert_eq!(parameters.vertical_image_size_tenth_mm, 0x0D14);
+        assert_eq!(parameters.horizontal_pixel_count, 5120);
+        assert_eq!(parameters.vertical_pixel_count, 2880);
+        assert_eq!(parameters.features, 0x10);
+        assert_eq!(parameters.gamma, 0x78);
+        assert_eq!(parameters.aspect_ratio, 0x4E);
+        assert_eq!(parameters.dynamic_bpc, 0xBB);
+        assert_eq!(parameters.native_bpc(), 12);
+        assert_eq!(parameters.overall_bpc(), 12);
+        let gamma = parameters.gamma_value().unwrap();
+        assert!((gamma - 2.2).abs() < 1e-6, "gamma = {gamma}");
+        let aspect = parameters.aspect_ratio_value();
+        assert!((aspect - 1.78).abs() < 1e-6, "aspect = {aspect}");
+        assert_eq!(view.to_data_block().unwrap(), block);
+        assert_eq!(view.to_data_block_with_tag(0x01).unwrap(), block);
+
+        // Editing fields rewrites the 12-byte payload.
+        let mut edited = parameters.clone();
+        edited.vertical_pixel_count = 2160;
+        edited.gamma = 0xFF;
+        edited.dynamic_bpc = 0x99;
+        let encoded = DisplayIdDataBlockView::DisplayParameters1x { parameters: edited }
+            .to_data_block()
+            .unwrap();
+        assert_eq!(encoded.tag, 0x01);
+        assert_eq!(encoded.revision, 0);
+        assert_eq!(
+            encoded.payload,
+            vec![
+                0x40, 0x17, 0x14, 0x0D, 0x00, 0x14, 0x70, 0x08, 0x10, 0xFF, 0x4E, 0x99,
+            ]
+        );
+        let DisplayIdDataBlockView::DisplayParameters1x {
+            parameters: decoded,
+        } = encoded.view().unwrap()
+        else {
+            panic!("expected DisplayParameters1x view");
+        };
+        assert_eq!(decoded.vertical_pixel_count, 2160);
+        assert_eq!(decoded.gamma_value(), None);
+        assert_eq!(decoded.native_bpc(), 10);
+        assert_eq!(decoded.overall_bpc(), 10);
+
+        // 1.x parameters require exactly 12 bytes; the 29-byte layout is 2.0 tag 0x21.
+        for length in [11, 13, 29] {
+            assert!(matches!(
+                super::DisplayIdDataBlock {
+                    tag: 0x01,
+                    revision: 0,
+                    payload: vec![0; length],
+                }
+                .view(),
+                Err(ExtensionError::InvalidDisplayIdDataBlockLength {
+                    tag: 0x01,
+                    length: actual,
+                    minimum: 12,
+                    multiple: 0,
+                }) if actual == length
+            ));
+        }
         assert!(matches!(
-            block.view().unwrap(),
+            super::DisplayIdDataBlock {
+                tag: 0x21,
+                revision: 0,
+                payload: vec![0; 29],
+            }
+            .view()
+            .unwrap(),
             DisplayIdDataBlockView::DisplayParameters { .. }
         ));
     }
@@ -11542,6 +11720,39 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn cta_colorimetry_preserves_byte2_flags_and_exposes_helpers() {
+        let block = CtaDataBlock {
+            tag: 7,
+            payload: vec![0x05, 0xC2, 0x81],
+        };
+        let view = block.view().unwrap();
+        let CtaDataBlockView::Extended(CtaExtendedDataBlockView::Colorimetry(colorimetry)) = &view
+        else {
+            panic!("expected Colorimetry view");
+        };
+        assert!(colorimetry.xvycc709);
+        assert!(colorimetry.bt2020_ycc);
+        assert!(colorimetry.bt2020_rgb);
+        assert_eq!(colorimetry.md_flags, 0x81);
+        assert!(colorimetry.supports_gamut_boundary_p0());
+        assert!(colorimetry.supports_st2113_rgb());
+        assert!(!colorimetry.supports_default());
+        assert!(!colorimetry.supports_srgb());
+        assert!(!colorimetry.supports_ictcp());
+        assert_eq!(view.to_data_block().unwrap(), block);
+
+        let mut edited = *colorimetry;
+        edited.md_flags = 0x70;
+        assert!(edited.supports_default());
+        assert!(edited.supports_srgb());
+        assert!(edited.supports_ictcp());
+        let encoded = CtaDataBlockView::Extended(CtaExtendedDataBlockView::Colorimetry(edited))
+            .to_data_block()
+            .unwrap();
+        assert_eq!(encoded.payload, vec![0x05, 0xC2, 0x70]);
+    }
+
     #[test]
     fn encodes_cta_speaker_colorimetry_and_video_capability_views() {
         let speaker = CtaDataBlockView::SpeakerAllocation(CtaSpeakerAllocation {

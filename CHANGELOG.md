@@ -48,6 +48,16 @@ All notable changes to `edid-seria` are documented here.
   (Vizio VIZ1018, Goldstar GSM0001, Dell DELA246); the existing Samsung
   SAME035 fixture now asserts its HDR10+ VSVDB fields.
 
+### Fixed
+
+- DisplayID 1.x Display Parameters blocks (tag `0x01`) now decode the
+  legacy 12-byte layout as `DisplayIdDisplayParameters1x` through the
+  `DisplayParameters1x` view and preserve it on encode, instead of
+  requiring the 29-byte 2.0 layout used by tag `0x21`.
+- CTA Colorimetry byte 2 no longer loses its upper flags: `md_flags` now
+  keeps the full byte (Default/sRGB/ICtCp/ST2113RGB and reserved bits), with
+  `supports_*` helpers, so typed round-trips match real hardware blocks.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

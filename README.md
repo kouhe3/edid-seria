@@ -41,7 +41,8 @@ CRU-style display override tools.
    CTA capability flags/header and DTD collections can be edited with checked
    mutation APIs.
    `DisplayIdDataBlockView::to_data_block` and
-   `to_data_block_with_tag` encode Product Identification, Display Parameters,
+   `to_data_block_with_tag` encode Product Identification, Display Parameters
+   (1.x 12-byte and 2.0 29-byte layouts),
    Color Characteristics, Type I/Type VII detailed timings, Type II compressed
    timings, Type III short (CVT) timings, Type V short timings, Type VI
    detailed timings, Type X formula timings, VESA DMT and CTA VIC timing

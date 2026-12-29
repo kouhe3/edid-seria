@@ -116,8 +116,42 @@ pub struct CtaColorimetry {
     pub bt2020_ycc: bool,
     /// BT2020RGB color space support (byte 1 bit 7).
     pub bt2020_rgb: bool,
-    /// Gamut boundary metadata profile support flags (byte 2 bits 0..1).
+    /// Colorimetry byte 2 flags: bit 0 is Gamut Boundary Description Metadata
+    /// Profile P0, bits 1..3 are reserved, bit 4 is Default, bit 5 is sRGB,
+    /// bit 6 is ICtCp, and bit 7 is ST2113RGB.
     pub md_flags: u8,
+}
+
+impl CtaColorimetry {
+    /// Return whether Gamut Boundary Description Metadata Profile P0 is supported.
+    #[must_use]
+    pub const fn supports_gamut_boundary_p0(&self) -> bool {
+        self.md_flags & 0x01 != 0
+    }
+
+    /// Return whether Default colorimetry is supported.
+    #[must_use]
+    pub const fn supports_default(&self) -> bool {
+        self.md_flags & 0x10 != 0
+    }
+
+    /// Return whether sRGB colorimetry is supported.
+    #[must_use]
+    pub const fn supports_srgb(&self) -> bool {
+        self.md_flags & 0x20 != 0
+    }
+
+    /// Return whether ICtCp colorimetry is supported.
+    #[must_use]
+    pub const fn supports_ictcp(&self) -> bool {
+        self.md_flags & 0x40 != 0
+    }
+
+    /// Return whether ST2113RGB colorimetry is supported.
+    #[must_use]
+    pub const fn supports_st2113_rgb(&self) -> bool {
+        self.md_flags & 0x80 != 0
+    }
 }
 
 /// A CTA Video Capability Data Block (Extended Tag 0x00).
@@ -2361,13 +2395,6 @@ impl CtaDataBlockView {
                 })
             }
             Self::Extended(CtaExtendedDataBlockView::Colorimetry(colorimetry)) => {
-                if colorimetry.md_flags > 3 {
-                    return Err(ExtensionWriteError::InvalidCtaField {
-                        field: "MD",
-                        value: colorimetry.md_flags,
-                        maximum: 3,
-                    });
-                }
                 let flags = u8::from(colorimetry.xvycc601)
                     | u8::from(colorimetry.xvycc709) << 1
                     | u8::from(colorimetry.sycc601) << 2
@@ -2644,7 +2671,7 @@ impl CtaDataBlock {
                         bt2020_cycc: b1 & 0x20 != 0,
                         bt2020_ycc: b1 & 0x40 != 0,
                         bt2020_rgb: b1 & 0x80 != 0,
-                        md_flags: b2 & 0x03,
+                        md_flags: b2,
                     }),
                 ))
             }

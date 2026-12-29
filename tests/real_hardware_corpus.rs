@@ -328,6 +328,35 @@ fn vsp_vesa_dmt_bitmap_is_typed_and_aggregated() {
 }
 
 #[test]
+fn apple_display_parameters_1x_is_typed() {
+    let edid = Edid::from_bytes(&load("linuxhw-apple-appae3a-13c3057226b7.bin")).unwrap();
+    let display_id = edid
+        .extensions
+        .iter()
+        .find(|extension| extension.raw[0] == 0x70)
+        .unwrap();
+    let block = display_id
+        .display_id_data_blocks()
+        .unwrap()
+        .into_iter()
+        .find(|block| block.tag == 0x01)
+        .unwrap();
+    let view = block.view().unwrap();
+    let DisplayIdDataBlockView::DisplayParameters1x { parameters } = &view else {
+        panic!("expected DisplayParameters1x view");
+    };
+    assert_eq!(parameters.horizontal_image_size_tenth_mm, 0x1740);
+    assert_eq!(parameters.vertical_image_size_tenth_mm, 0x0D14);
+    assert_eq!(parameters.horizontal_pixel_count, 5120);
+    assert_eq!(parameters.vertical_pixel_count, 2880);
+    assert_eq!(parameters.features, 0x10);
+    assert_eq!(parameters.gamma, 0x78);
+    assert_eq!(parameters.aspect_ratio, 0x4E);
+    assert_eq!(parameters.dynamic_bpc, 0xBB);
+    assert_eq!(view.to_data_block().unwrap(), block);
+}
+
+#[test]
 fn apple_vendor_blocks_preserve_oui_payload_and_revision() {
     let edid = Edid::from_bytes(&load("linuxhw-apple-appae3a-13c3057226b7.bin")).unwrap();
     let vendors: Vec<_> = edid
