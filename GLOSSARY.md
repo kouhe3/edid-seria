@@ -43,3 +43,7 @@ _Avoid_: default tag, preferred tag
 **Extension count override**:
 The HDMI Forum EEODB rule where a leading `0x78` extended data block in the first **extension block** supplies the effective extension count instead of the **base block**'s extension-count byte (which is written as `1` while the override is present).
 _Avoid_: EEODB count hack, override flag
+
+**Block representability**:
+Whether a data block and its collection fit their wire fields: CTA tag, payload, and collection limits, or DisplayID's standalone header payload and extension-collection payload limits. Established only when a raw block is encoded or enters an extension collection writer, not when a typed view is encoded.
+_Avoid_: block validity, limit check

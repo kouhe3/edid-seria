@@ -4,6 +4,7 @@ use crate::edid::EdidBlock;
 
 mod cta;
 mod displayid_codec;
+mod write;
 
 pub use cta::{
     CtaAdaptiveSync, CtaAudioDescriptor, CtaAudioFormat, CtaColorimetry, CtaDataBlock,
@@ -3231,30 +3232,13 @@ impl std::fmt::Display for ExtensionWriteError {
 
 impl DisplayIdDataBlock {
     /// Encode this DisplayID data block with its three-byte header.
+    ///
+    /// Returns an error when the payload cannot be represented by the
+    /// header's one-byte length field. Extension collection limits are
+    /// enforced by [`crate::edid::EdidBlock::from_display_id_data_blocks`].
     pub fn encode(&self) -> Result<Vec<u8>, ExtensionWriteError> {
-        if self.payload.len() > u8::MAX as usize {
-            return Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-                length: self.payload.len(),
-                maximum: u8::MAX as usize,
-            });
-        }
-        let mut encoded = Vec::with_capacity(self.payload.len() + 3);
-        encoded.extend_from_slice(&[self.tag, self.revision, self.payload.len() as u8]);
-        encoded.extend_from_slice(&self.payload);
-        Ok(encoded)
+        write::encode_display_id_block(self)
     }
-}
-
-const MAX_DISPLAY_ID_PAYLOAD: usize = 121;
-
-fn check_display_id_payload_length(length: usize) -> Result<(), ExtensionWriteError> {
-    if length > MAX_DISPLAY_ID_PAYLOAD {
-        return Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-            length,
-            maximum: MAX_DISPLAY_ID_PAYLOAD,
-        });
-    }
-    Ok(())
 }
 
 impl std::error::Error for ExtensionWriteError {}
@@ -3313,12 +3297,18 @@ impl DisplayIdDataBlockView {
     ///
     /// Use [`Self::to_data_block_with_tag`] when preserving the 1.x/2.x tag
     /// distinction matters for Product, Parameters, Timing, Stereo, or
-    /// Vendor-Specific views.
+    /// Vendor-Specific views. The returned raw block has not been checked
+    /// against writer limits; use [`DisplayIdDataBlock::encode`] or
+    /// [`crate::edid::EdidBlock::from_display_id_data_blocks`].
     pub fn to_data_block(&self) -> Result<DisplayIdDataBlock, ExtensionWriteError> {
         displayid_codec::encode_canonical(self)
     }
 
     /// Encode this typed view while explicitly selecting its DisplayID tag.
+    ///
+    /// The returned raw block has not been checked against writer limits;
+    /// use [`DisplayIdDataBlock::encode`] or
+    /// [`crate::edid::EdidBlock::from_display_id_data_blocks`].
     pub fn to_data_block_with_tag(
         &self,
         tag: u8,
@@ -3396,7 +3386,6 @@ fn encode_stereo_interface(
             reason: "timing codes require a timing scope that lists them",
         });
     }
-    check_display_id_payload_length(payload.len())?;
     Ok(DisplayIdDataBlock {
         tag,
         revision: (interface.timing_scope.bits() << 6) | 1,
@@ -3542,7 +3531,6 @@ fn encode_adaptive_sync_descriptors(
         payload.push(descriptor.max_duration_decrease_units);
         payload.extend_from_slice(&descriptor.reserved);
     }
-    check_display_id_payload_length(payload.len())?;
     Ok(DisplayIdDataBlock {
         tag,
         revision: (extra_len as u8) << 4,
@@ -5286,30 +5274,9 @@ impl EdidBlock {
     ) -> Result<Self, ExtensionWriteError> {
         const DATA_BLOCK_OFFSET: usize = 4;
         const DTD_SIZE: usize = 18;
-        const MAX_COLLECTION_LENGTH: usize = 123;
 
-        let mut total_collection_length = 0usize;
-        for block in blocks {
-            if block.tag > 0x07 {
-                return Err(ExtensionWriteError::InvalidCtaTag { tag: block.tag });
-            }
-            if block.payload.len() > 0x1F {
-                return Err(ExtensionWriteError::CtaPayloadTooLong {
-                    length: block.payload.len(),
-                    maximum: 0x1F,
-                });
-            }
-            total_collection_length =
-                total_collection_length.saturating_add(1 + block.payload.len());
-        }
-
-        if total_collection_length > MAX_COLLECTION_LENGTH {
-            return Err(ExtensionWriteError::CtaDataBlocksTooLong {
-                length: total_collection_length,
-                maximum: MAX_COLLECTION_LENGTH,
-            });
-        }
-
+        let collection = write::encode_cta_collection(blocks)?;
+        let total_collection_length = collection.len();
         let dtd_offset = DATA_BLOCK_OFFSET + total_collection_length;
         let maximum = (127usize.saturating_sub(dtd_offset)) / DTD_SIZE;
         if timings.len() > maximum {
@@ -5317,11 +5284,6 @@ impl EdidBlock {
                 count: timings.len(),
                 maximum,
             });
-        }
-
-        let mut collection = Vec::with_capacity(total_collection_length);
-        for data_block in blocks {
-            collection.extend_from_slice(&data_block.encode()?);
         }
 
         let mut block = Self {
@@ -5372,22 +5334,7 @@ impl EdidBlock {
     ) -> Result<Self, ExtensionWriteError> {
         const DATA_OFFSET: usize = 5;
 
-        let mut total_len = 0usize;
-        for block in blocks {
-            if block.payload.len() > u8::MAX as usize {
-                return Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: block.payload.len(),
-                    maximum: u8::MAX as usize,
-                });
-            }
-            total_len = total_len.saturating_add(3 + block.payload.len());
-        }
-        check_display_id_payload_length(total_len)?;
-
-        let mut payload = Vec::with_capacity(total_len);
-        for data_block in blocks {
-            payload.extend_from_slice(&data_block.encode()?);
-        }
+        let payload = write::encode_display_id_collection(blocks)?;
 
         let mut block = Self {
             raw: [0; crate::edid::EDID_BLOCK_SIZE],
@@ -5454,10 +5401,10 @@ impl EdidBlock {
         }
         let payload_length = self.raw[2] as usize;
         const DISPLAY_ID_DATA_OFFSET: usize = 5;
-        if payload_length > MAX_DISPLAY_ID_PAYLOAD {
+        if payload_length > write::MAX_DISPLAY_ID_PAYLOAD {
             return Err(ExtensionError::InvalidDisplayIdLength {
                 length: payload_length,
-                maximum: MAX_DISPLAY_ID_PAYLOAD,
+                maximum: write::MAX_DISPLAY_ID_PAYLOAD,
             });
         }
         let checksum_offset = DISPLAY_ID_DATA_OFFSET + payload_length;
@@ -7475,10 +7422,16 @@ mod tests {
         ));
         let mut long = base;
         long.raw.extend_from_slice(&[0u8; 118]);
+        let long_block = DisplayIdDataBlockView::ColorCharacteristics {
+            characteristics: long,
+        }
+        .to_data_block()
+        .expect("typed encoder emits raw block without collection limit checks");
+        assert_eq!(long_block.payload.len(), 122);
         assert!(matches!(
-            encode(long),
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[long_block]),
             Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-                length: 122,
+                length: 125,
                 maximum: 121,
             })
         ));
@@ -7552,10 +7505,14 @@ mod tests {
                 payload: vec![0; 119],
             },
         };
+        let too_long_block = too_long
+            .to_data_block()
+            .expect("typed encoder emits raw block without collection limit checks");
+        assert_eq!(too_long_block.payload.len(), 122);
         assert!(matches!(
-            too_long.to_data_block(),
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[too_long_block]),
             Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-                length: 122,
+                length: 125,
                 maximum: 121,
             })
         ));
@@ -9522,9 +9479,11 @@ mod tests {
                 payload: vec![0; 28],
             },
         ))
-        .to_data_block();
+        .to_data_block()
+        .expect("typed encoder emits raw block without wire-limit checks");
+        assert_eq!(too_long.payload.len(), 32);
         assert!(matches!(
-            too_long,
+            too_long.encode(),
             Err(ExtensionWriteError::CtaPayloadTooLong {
                 length: 32,
                 maximum: 31,
@@ -11733,7 +11692,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_displayid_detailed_timing_payload_over_121_bytes() {
+    fn displayid_detailed_timing_over_121_is_rejected_by_collection_writer() {
         let timing = DisplayIdDetailedTiming {
             pixel_clock_khz: 60_000,
             h_active: 1920,
@@ -11756,10 +11715,15 @@ mod tests {
             timings: vec![timing; 7],
         };
 
+        let block = view
+            .to_data_block_with_tag(0x03)
+            .expect("typed encoder emits raw block without collection limit checks");
+        assert_eq!(block.payload.len(), 140);
+        assert!(block.encode().is_ok());
         assert!(matches!(
-            view.to_data_block_with_tag(0x03),
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[block]),
             Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-                length: 140,
+                length: 143,
                 maximum: 121
             })
         ));
@@ -12484,8 +12448,12 @@ mod tests {
                 ycbcr420: false,
                 codes: vec![0; 15],
             }));
+        let too_long = too_long
+            .to_data_block()
+            .expect("typed encoder emits raw block without wire-limit checks");
+        assert_eq!(too_long.payload.len(), 32);
         assert_eq!(
-            too_long.to_data_block(),
+            too_long.encode(),
             Err(ExtensionWriteError::CtaPayloadTooLong {
                 length: 32,
                 maximum: 31,
@@ -13022,8 +12990,12 @@ mod tests {
                 ],
             },
         ));
+        let too_long = too_long
+            .to_data_block()
+            .expect("typed encoder emits raw block without wire-limit checks");
+        assert_eq!(too_long.payload.len(), 36);
         assert_eq!(
-            too_long.to_data_block(),
+            too_long.encode(),
             Err(ExtensionWriteError::CtaPayloadTooLong {
                 length: 36,
                 maximum: 31,

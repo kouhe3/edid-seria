@@ -110,6 +110,10 @@ All notable changes to `edid-seria` are documented here.
 
 ### Changed
 
+- Data-block representability limits are now enforced only at writer
+  boundaries: a private `extensions::write` seam owns CTA tag, payload, and
+  collection limits plus DisplayID standalone-header and collection-payload
+  limits. Typed view encoders emit raw blocks without re-checking wire limits.
 - The HDMI Forum EEODB extension-count override rule (effective-count
   derivation, override detection, and count synchronization) now lives in one
   private owner shared by EDID parsing, validation, extension mutation, and

@@ -1622,11 +1622,10 @@ pub(super) fn decode(block: &CtaDataBlock) -> Result<CtaDataBlockView, Extension
 
 pub(super) fn encode(view: &CtaDataBlockView) -> Result<CtaDataBlock, ExtensionWriteError> {
     if let Some(codec) = codec_for_view(view) {
-        let block = (codec.encode)(view)?;
-        return validate_typed_cta_data_block(block);
+        return (codec.encode)(view);
     }
     match view {
-        CtaDataBlockView::Unknown { tag, payload } => validate_typed_cta_data_block(CtaDataBlock {
+        CtaDataBlockView::Unknown { tag, payload } => Ok(CtaDataBlock {
             tag: *tag,
             payload: payload.clone(),
         }),
@@ -1637,7 +1636,7 @@ pub(super) fn encode(view: &CtaDataBlockView) -> Result<CtaDataBlock, ExtensionW
             let mut encoded = Vec::with_capacity(payload.len() + 1);
             encoded.push(*extended_tag);
             encoded.extend_from_slice(payload);
-            validate_typed_cta_data_block(CtaDataBlock {
+            Ok(CtaDataBlock {
                 tag: 7,
                 payload: encoded,
             })

@@ -1806,7 +1806,7 @@ fn displayid_typed_timing_encoder_rejects_empty_payload() {
 }
 
 #[test]
-fn displayid_typed_raw_payloads_reject_lengths_above_one_byte() {
+fn displayid_oversized_typed_blocks_are_rejected_at_write_boundaries() {
     use edid_seria::{
         DisplayIdDataBlockView, DisplayIdDisplayParameters, DisplayIdProductIdentification,
         ExtensionWriteError,
@@ -1824,14 +1824,6 @@ fn displayid_typed_raw_payloads_reject_lengths_above_one_byte() {
             raw: vec![],
         },
     };
-    assert!(matches!(
-        product.to_data_block_with_tag(0x00),
-        Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-            length: 256,
-            maximum: 121,
-        })
-    ));
-
     let parameters = DisplayIdDisplayParameters {
         horizontal_image_size_mm: 0,
         vertical_image_size_mm: 0,
@@ -1850,25 +1842,30 @@ fn displayid_typed_raw_payloads_reject_lengths_above_one_byte() {
         raw: vec![0; 256],
     };
     let display_parameters = DisplayIdDataBlockView::DisplayParameters { parameters };
-    assert!(matches!(
-        display_parameters.to_data_block_with_tag(0x21),
-        Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-            length: 256,
-            maximum: 121,
-        })
-    ));
-
     let unknown = DisplayIdDataBlockView::Unknown {
         tag: 0x55,
         payload: vec![0; 256],
     };
-    assert!(matches!(
-        unknown.to_data_block_with_tag(0x55),
-        Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-            length: 256,
-            maximum: 121,
-        })
-    ));
+    for (view, tag) in [(product, 0x00), (display_parameters, 0x21), (unknown, 0x55)] {
+        let block = view
+            .to_data_block_with_tag(tag)
+            .expect("typed view emits a raw block");
+        assert_eq!(block.payload.len(), 256);
+        assert!(matches!(
+            block.encode(),
+            Err(ExtensionWriteError::DisplayIdPayloadTooLong {
+                length: 256,
+                maximum: 255,
+            })
+        ));
+        assert!(matches!(
+            EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[block]),
+            Err(ExtensionWriteError::DisplayIdPayloadTooLong {
+                length: 259,
+                maximum: 121,
+            })
+        ));
+    }
 }
 
 #[test]
@@ -1887,25 +1884,178 @@ fn displayid_typed_raw_payloads_reject_lengths_above_extension_limit() {
             raw: vec![],
         },
     };
+    let product_block = product
+        .to_data_block_with_tag(0x00)
+        .expect("typed view emits a raw block");
+    assert_eq!(product_block.payload.len(), 122);
+    assert!(product_block.encode().is_ok());
     assert!(matches!(
-        product.to_data_block_with_tag(0x00),
+        EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[product_block]),
         Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-            length: 122,
+            length: 125,
             maximum: 121,
         })
     ));
-
     let unknown = DisplayIdDataBlockView::Unknown {
         tag: 0x55,
         payload: vec![0; 122],
     };
+    let unknown_block = unknown
+        .to_data_block_with_tag(0x55)
+        .expect("typed view emits a raw block");
+    assert_eq!(unknown_block.payload.len(), 122);
+    assert!(unknown_block.encode().is_ok());
     assert!(matches!(
-        unknown.to_data_block_with_tag(0x55),
+        EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &[unknown_block]),
         Err(ExtensionWriteError::DisplayIdPayloadTooLong {
-            length: 122,
+            length: 125,
             maximum: 121,
         })
     ));
+}
+
+#[test]
+fn cta_collection_writer_enforces_block_and_collection_limits_once() {
+    use edid_seria::{CtaDataBlock, ExtensionWriteError};
+
+    let invalid_both = CtaDataBlock {
+        tag: 9,
+        payload: vec![0; 32],
+    };
+    assert_eq!(
+        invalid_both.encode(),
+        Err(ExtensionWriteError::InvalidCtaTag { tag: 9 })
+    );
+    assert_eq!(
+        EdidBlock::from_cta_data_blocks(3, std::slice::from_ref(&invalid_both)),
+        Err(ExtensionWriteError::InvalidCtaTag { tag: 9 })
+    );
+
+    let payload_31 = CtaDataBlock {
+        tag: 2,
+        payload: vec![0; 31],
+    };
+    assert_eq!(payload_31.encode().unwrap().len(), 32);
+    let payload_32 = CtaDataBlock {
+        tag: 2,
+        payload: vec![0; 32],
+    };
+    assert_eq!(
+        payload_32.encode(),
+        Err(ExtensionWriteError::CtaPayloadTooLong {
+            length: 32,
+            maximum: 31,
+        })
+    );
+    assert_eq!(
+        EdidBlock::from_cta_data_blocks(3, std::slice::from_ref(&payload_32)),
+        Err(ExtensionWriteError::CtaPayloadTooLong {
+            length: 32,
+            maximum: 31,
+        })
+    );
+
+    let fitting = vec![
+        payload_31.clone(),
+        payload_31.clone(),
+        payload_31.clone(),
+        CtaDataBlock {
+            tag: 2,
+            payload: vec![0; 26],
+        },
+    ];
+    let block =
+        EdidBlock::from_cta_data_blocks(3, &fitting).expect("123 data-block bytes fit exactly");
+    assert_eq!(block.raw[2], 127);
+    assert_eq!(block.cta_data_blocks().unwrap(), fitting);
+
+    let mut too_long = fitting.clone();
+    too_long[3].payload = vec![0; 27];
+    assert_eq!(
+        EdidBlock::from_cta_data_blocks(3, &too_long),
+        Err(ExtensionWriteError::CtaDataBlocksTooLong {
+            length: 124,
+            maximum: 123,
+        })
+    );
+
+    let timing = all_presets()[0].clone();
+    assert_eq!(
+        EdidBlock::from_cta_data_blocks_and_timings(3, &fitting, std::slice::from_ref(&timing)),
+        Err(ExtensionWriteError::CtaDtdsTooLong {
+            count: 1,
+            maximum: 0,
+        })
+    );
+}
+
+#[test]
+fn displayid_writers_enforce_block_and_collection_limits_once() {
+    use edid_seria::{DisplayIdDataBlock, ExtensionWriteError};
+
+    let encode_255 = DisplayIdDataBlock {
+        tag: 0x55,
+        revision: 0,
+        payload: vec![0; 255],
+    }
+    .encode()
+    .expect("255-byte payload fits the header length field");
+    assert_eq!(encode_255.len(), 258);
+    assert_eq!(encode_255[2], 255);
+
+    let block_256 = DisplayIdDataBlock {
+        tag: 0x55,
+        revision: 0,
+        payload: vec![0; 256],
+    };
+    assert_eq!(
+        block_256.encode(),
+        Err(ExtensionWriteError::DisplayIdPayloadTooLong {
+            length: 256,
+            maximum: 255,
+        })
+    );
+    assert_eq!(
+        EdidBlock::from_display_id_data_blocks(0x20, 2, 0, std::slice::from_ref(&block_256)),
+        Err(ExtensionWriteError::DisplayIdPayloadTooLong {
+            length: 259,
+            maximum: 121,
+        })
+    );
+
+    for (payloads, fits) in [
+        (vec![118usize], true),
+        (vec![119], false),
+        (vec![60, 55], true),
+        (vec![60, 56], false),
+    ] {
+        let blocks: Vec<DisplayIdDataBlock> = payloads
+            .iter()
+            .map(|&length| DisplayIdDataBlock {
+                tag: 0x55,
+                revision: 1,
+                payload: vec![0; length],
+            })
+            .collect();
+        let total: usize = blocks.iter().map(|block| 3 + block.payload.len()).sum();
+        match EdidBlock::from_display_id_data_blocks(0x20, 2, 0, &blocks) {
+            Ok(block) => {
+                assert!(fits);
+                assert_eq!(block.raw[2] as usize, total);
+                assert_eq!(block.display_id_data_blocks().unwrap(), blocks);
+            }
+            Err(error) => {
+                assert!(!fits);
+                assert_eq!(
+                    error,
+                    ExtensionWriteError::DisplayIdPayloadTooLong {
+                        length: total,
+                        maximum: 121,
+                    }
+                );
+            }
+        }
+    }
 }
 
 #[test]

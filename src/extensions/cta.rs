@@ -3672,12 +3672,6 @@ fn encode_vtdb_type8(block: &CtaVtdbType8) -> Result<CtaDataBlock, ExtensionWrit
             payload.extend_from_slice(&code.to_le_bytes());
         }
     }
-    if payload.len() > 0x1F {
-        return Err(ExtensionWriteError::CtaPayloadTooLong {
-            length: payload.len(),
-            maximum: 0x1F,
-        });
-    }
     Ok(CtaDataBlock { tag: 7, payload })
 }
 
@@ -3756,12 +3750,6 @@ fn encode_hdmi_forum_sbtm(block: &CtaHdmiForumSbtm) -> Result<CtaDataBlock, Exte
         }
     } else {
         payload.push(header);
-    }
-    if payload.len() > 0x1F {
-        return Err(ExtensionWriteError::CtaPayloadTooLong {
-            length: payload.len(),
-            maximum: 0x1F,
-        });
     }
     Ok(CtaDataBlock { tag: 7, payload })
 }
@@ -3866,12 +3854,6 @@ fn encode_speaker_location(
             payload.push(coordinates.y as u8);
             payload.push(coordinates.z as u8);
         }
-    }
-    if payload.len() > 0x1F {
-        return Err(ExtensionWriteError::CtaPayloadTooLong {
-            length: payload.len(),
-            maximum: 0x1F,
-        });
     }
     Ok(CtaDataBlock { tag: 7, payload })
 }
@@ -4052,41 +4034,21 @@ fn encode_vesa_display_device(
 
 impl CtaDataBlockView {
     /// Encode a typed CTA view without discarding fields represented by the view.
+    ///
+    /// The returned raw block has not been checked against CTA wire limits;
+    /// [`CtaDataBlock::encode`] or an extension collection writer validates
+    /// its tag and payload length.
     pub fn to_data_block(&self) -> Result<CtaDataBlock, ExtensionWriteError> {
         codec::encode(self)
     }
 }
-fn validate_typed_cta_data_block(block: CtaDataBlock) -> Result<CtaDataBlock, ExtensionWriteError> {
-    if block.tag > 0x07 {
-        return Err(ExtensionWriteError::InvalidCtaTag { tag: block.tag });
-    }
-    if block.payload.len() > 0x1F {
-        return Err(ExtensionWriteError::CtaPayloadTooLong {
-            length: block.payload.len(),
-            maximum: 0x1F,
-        });
-    }
-    Ok(block)
-}
 impl CtaDataBlock {
     /// Encode this block as a CTA data-block header followed by its payload.
+    ///
+    /// Returns an error when the tag or payload length cannot be represented
+    /// by the header.
     pub fn encode(&self) -> Result<Vec<u8>, ExtensionWriteError> {
-        const MAX_PAYLOAD_LENGTH: usize = 0x1F;
-
-        if self.tag > 0x07 {
-            return Err(ExtensionWriteError::InvalidCtaTag { tag: self.tag });
-        }
-        if self.payload.len() > MAX_PAYLOAD_LENGTH {
-            return Err(ExtensionWriteError::CtaPayloadTooLong {
-                length: self.payload.len(),
-                maximum: MAX_PAYLOAD_LENGTH,
-            });
-        }
-
-        let mut encoded = Vec::with_capacity(self.payload.len() + 1);
-        encoded.push((self.tag << 5) | self.payload.len() as u8);
-        encoded.extend_from_slice(&self.payload);
-        Ok(encoded)
+        super::write::encode_cta_block(self)
     }
 
     /// Decode this data block into a typed read-only view.

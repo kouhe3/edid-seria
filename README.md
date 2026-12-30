@@ -61,7 +61,11 @@ CRU-style display override tools.
    and General Purpose ASCII String blocks, Stereo Display Interface,
    Adaptive Sync, ContainerID, Brightness Luminance Range, embedded CTA, and
    unknown raw blocks;
-   `DisplayIdDataBlock::encode` remains the raw block writer.
+   `DisplayIdDataBlock::encode` remains the raw block writer. Typed view
+   encoders produce raw data blocks; CTA and DisplayID block/collection
+   limits are enforced only by the writer boundaries (`CtaDataBlock::encode`,
+   `DisplayIdDataBlock::encode`, `EdidBlock::from_cta_data_blocks*`, and
+   `EdidBlock::from_display_id_data_blocks`).
  - **High-level display inspection** — convenient `Edid` helpers (`monitor_name()`, `serial_number()`, `preferred_timing()`, `all_detailed_timings()`) that aggregate Base and CTA extension descriptors.
  - **Modeline and Hex interoperability** — X11/xrandr Modeline string formatting and
    parsing, and flexible EDID hex string (compact, formatted, C-array) import/export.
@@ -122,7 +126,11 @@ treat a zero-length Product Identification header as the start of trailing
 padding. The CTA typed writer,
 `CtaDataBlockView::to_data_block`, encodes the fields represented by its
 view and retains representable vendor/raw tails; it may normalize fields that
-the typed view cannot represent, and it rejects unrepresentable edits. CTA
+the typed view cannot represent, and it rejects unrepresentable field edits.
+Block and collection wire limits are enforced only at the writers:
+`CtaDataBlock::encode` and `DisplayIdDataBlock::encode` validate standalone
+block headers, while extension collection constructors validate collection
+totals and CTA DTD space. CTA
 header/capability and DTD mutation are checked and preserve unrelated layout
 or data-block content as documented by their APIs.
 

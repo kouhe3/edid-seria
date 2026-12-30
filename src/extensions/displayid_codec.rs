@@ -6,11 +6,10 @@
 
 use super::{
     DisplayIdDataBlock, DisplayIdDataBlockKind, DisplayIdDataBlockView, DisplayIdStringBlock,
-    ExtensionError, ExtensionWriteError, MAX_DISPLAY_ID_PAYLOAD, check_display_id_payload_length,
-    decode_adaptive_sync, decode_brightness_luminance_range, decode_color_characteristics,
-    decode_container_id, decode_cta_vic_timings, decode_detailed_timings,
-    decode_display_device_data, decode_display_interface, decode_display_parameters,
-    decode_display_parameters_1x, decode_dynamic_video_timing_range,
+    ExtensionError, ExtensionWriteError, decode_adaptive_sync, decode_brightness_luminance_range,
+    decode_color_characteristics, decode_container_id, decode_cta_vic_timings,
+    decode_detailed_timings, decode_display_device_data, decode_display_interface,
+    decode_display_parameters, decode_display_parameters_1x, decode_dynamic_video_timing_range,
     decode_enumerated_timing_codes, decode_formula_timings, decode_interface_features,
     decode_interface_power_sequencing, decode_product_identification, decode_stereo_interface,
     decode_tiled_display_topology, decode_transfer_characteristics, decode_type_x_timings,
@@ -67,7 +66,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             payload.push((product.year - 2000) as u8);
             payload.push(product.product_name.len() as u8);
             payload.extend_from_slice(&product.product_name);
-            check_display_id_payload_length(payload.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: 0,
@@ -89,7 +87,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             let DisplayIdDataBlockView::DisplayParameters { parameters } = view else {
                 return Err(ExtensionWriteError::InvalidDisplayIdTag { tag });
             };
-            check_display_id_payload_length(parameters.raw.len())?;
             if parameters.raw.len() < 29 {
                 return Err(ExtensionWriteError::DisplayIdPayloadTooShort {
                     tag,
@@ -133,7 +130,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             let DisplayIdDataBlockView::DisplayParameters1x { parameters } = view else {
                 return Err(ExtensionWriteError::InvalidDisplayIdTag { tag });
             };
-            check_display_id_payload_length(12)?;
             let mut payload = Vec::with_capacity(12);
             payload.extend_from_slice(&parameters.horizontal_image_size_tenth_mm.to_le_bytes());
             payload.extend_from_slice(&parameters.vertical_image_size_tenth_mm.to_le_bytes());
@@ -239,7 +235,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             {
                 payload.extend_from_slice(&characteristics.raw[used..]);
             }
-            check_display_id_payload_length(payload.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: (u8::from(characteristics.cie_1976) << 7)
@@ -265,7 +260,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             let DisplayIdDataBlockView::ProductSerialNumber { serial } = view else {
                 return Err(ExtensionWriteError::InvalidDisplayIdTag { tag });
             };
-            check_display_id_payload_length(serial.bytes.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: 0,
@@ -294,7 +288,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             let DisplayIdDataBlockView::GeneralPurposeAsciiString { text } = view else {
                 return Err(ExtensionWriteError::InvalidDisplayIdTag { tag });
             };
-            check_display_id_payload_length(text.bytes.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: 0,
@@ -355,19 +348,12 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                 });
             }
             let type_one = tag == 0x03;
-            let length = timings.len().checked_mul(20).ok_or(
-                ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: usize::MAX,
-                    maximum: MAX_DISPLAY_ID_PAYLOAD,
-                },
-            )?;
-            check_display_id_payload_length(length)?;
             let block_revision = if timings.iter().any(|t| t.ycbcr420) {
                 2
             } else {
                 0
             };
-            let mut payload = Vec::with_capacity(length);
+            let mut payload = Vec::with_capacity(timings.len().saturating_mul(20));
             for (index, timing) in timings.iter().enumerate() {
                 payload.extend_from_slice(&encode_display_id_timing(
                     timing,
@@ -410,7 +396,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             } else {
                 vec![0u8; 9]
             };
-            check_display_id_payload_length(payload.len())?;
             payload[0] = features.color_depth_rgb;
             payload[1] = features.color_depth_ycbcr444;
             payload[2] = features.color_depth_ycbcr422;
@@ -466,7 +451,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             } else {
                 vec![0u8; 9]
             };
-            check_display_id_payload_length(payload.len())?;
             let min_clock = (range.min_pixel_clock_khz - 1).to_le_bytes();
             payload[0..3].copy_from_slice(&min_clock[..3]);
             let max_clock = (range.max_pixel_clock_khz - 1).to_le_bytes();
@@ -536,7 +520,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             } else {
                 vec![0u8; 15]
             };
-            check_display_id_payload_length(payload.len())?;
             let min_clock = ((range.min_pixel_clock_khz / 10) - 1).to_le_bytes();
             payload[0..3].copy_from_slice(&min_clock[..3]);
             let max_clock = ((range.max_pixel_clock_khz / 10) - 1).to_le_bytes();
@@ -611,7 +594,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                 payload.extend_from_slice(&(timing.v_active - 1).to_le_bytes());
                 payload.push((timing.v_refresh_hz - 1) as u8);
             }
-            check_display_id_payload_length(payload.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: 0,
@@ -716,7 +698,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     payload.push(u8::from(timing.alt_min_v_blank));
                 }
             }
-            check_display_id_payload_length(payload.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: ((size - 6) as u8) << 4,
@@ -783,14 +764,7 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     minimum: 11,
                 });
             }
-            let length = timings.len().checked_mul(11).ok_or(
-                ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: usize::MAX,
-                    maximum: MAX_DISPLAY_ID_PAYLOAD,
-                },
-            )?;
-            check_display_id_payload_length(length)?;
-            let mut payload = Vec::with_capacity(length);
+            let mut payload = Vec::with_capacity(timings.len().saturating_mul(11));
             for (index, timing) in timings.iter().enumerate() {
                 payload.extend_from_slice(&encode_type2_timing(timing, index, tag)?);
             }
@@ -822,14 +796,7 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     minimum: 3,
                 });
             }
-            let length = timings.len().checked_mul(3).ok_or(
-                ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: usize::MAX,
-                    maximum: MAX_DISPLAY_ID_PAYLOAD,
-                },
-            )?;
-            check_display_id_payload_length(length)?;
-            let mut payload = Vec::with_capacity(length);
+            let mut payload = Vec::with_capacity(timings.len().saturating_mul(3));
             for (index, timing) in timings.iter().enumerate() {
                 payload.extend_from_slice(&encode_type3_timing(timing, index, tag)?);
             }
@@ -861,14 +828,7 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     minimum: 7,
                 });
             }
-            let length = timings.len().checked_mul(7).ok_or(
-                ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: usize::MAX,
-                    maximum: MAX_DISPLAY_ID_PAYLOAD,
-                },
-            )?;
-            check_display_id_payload_length(length)?;
-            let mut payload = Vec::with_capacity(length);
+            let mut payload = Vec::with_capacity(timings.len().saturating_mul(7));
             for (index, timing) in timings.iter().enumerate() {
                 payload.extend_from_slice(&encode_type5_timing(timing, index, tag)?);
             }
@@ -901,7 +861,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                 });
             }
             let length = timings.iter().map(type6_timing_len).sum::<usize>();
-            check_display_id_payload_length(length)?;
             let mut payload = Vec::with_capacity(length);
             for (index, timing) in timings.iter().enumerate() {
                 payload.extend_from_slice(&encode_type6_timing(timing, index, tag)?);
@@ -933,15 +892,7 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     maximum: 10,
                 });
             }
-            let length = timings
-                .bitmap
-                .len()
-                .checked_add(timings.raw_tail.len())
-                .ok_or(ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: usize::MAX,
-                    maximum: MAX_DISPLAY_ID_PAYLOAD,
-                })?;
-            check_display_id_payload_length(length)?;
+            let length = timings.bitmap.len().saturating_add(timings.raw_tail.len());
             let mut payload = Vec::with_capacity(length);
             payload.extend_from_slice(&timings.bitmap);
             payload.extend_from_slice(&timings.raw_tail);
@@ -972,15 +923,7 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     maximum: 8,
                 });
             }
-            let length = timings
-                .bitmap
-                .len()
-                .checked_add(timings.raw_tail.len())
-                .ok_or(ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: usize::MAX,
-                    maximum: MAX_DISPLAY_ID_PAYLOAD,
-                })?;
-            check_display_id_payload_length(length)?;
+            let length = timings.bitmap.len().saturating_add(timings.raw_tail.len());
             let mut payload = Vec::with_capacity(length);
             payload.extend_from_slice(&timings.bitmap);
             payload.extend_from_slice(&timings.raw_tail);
@@ -1005,13 +948,7 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             let DisplayIdDataBlockView::VendorSpecific { vendor } = view else {
                 return Err(ExtensionWriteError::InvalidDisplayIdTag { tag });
             };
-            let length = 3usize.checked_add(vendor.payload.len()).ok_or(
-                ExtensionWriteError::DisplayIdPayloadTooLong {
-                    length: usize::MAX,
-                    maximum: MAX_DISPLAY_ID_PAYLOAD,
-                },
-            )?;
-            check_display_id_payload_length(length)?;
+            let length = 3usize.saturating_add(vendor.payload.len());
             let mut payload = Vec::with_capacity(length);
             payload.extend_from_slice(&vendor.oui);
             payload.extend_from_slice(&vendor.payload);
@@ -1241,7 +1178,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     }
                 }
             }
-            check_display_id_payload_length(payload.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: (characteristics.identifier << 4) | 1,
@@ -1317,7 +1253,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             payload[7] = (interface.spread_spectrum.bits() << 6)
                 | (payload[7] & 0x30)
                 | interface.spread_spectrum_tenths_percent;
-            check_display_id_payload_length(payload.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: 0,
@@ -1405,7 +1340,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                     payload.push(code as u8);
                 }
             }
-            check_display_id_payload_length(payload.len())?;
             let revision = (*code_type << 6) | if *code_size == 2 { 0x08 } else { 0 };
             Ok(DisplayIdDataBlock {
                 tag,
@@ -1460,7 +1394,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
             if payload.len() < 22 {
                 payload.resize(22, 0);
             }
-            check_display_id_payload_length(payload.len())?;
             let num_h_stored = topology.tiles_h - 1;
             let num_v_stored = topology.tiles_v - 1;
             payload[0] = topology.caps;
@@ -1511,7 +1444,6 @@ pub(super) const DISPLAY_ID_CODECS: &[DisplayIdCodec] = &[
                 })?;
                 payload.extend_from_slice(&typed.to_data_block()?.encode()?);
             }
-            check_display_id_payload_length(payload.len())?;
             Ok(DisplayIdDataBlock {
                 tag,
                 revision: 0,
@@ -1585,7 +1517,6 @@ pub(super) fn encode_with_tag(
         if original != &tag {
             return Err(ExtensionWriteError::InvalidDisplayIdTag { tag });
         }
-        check_display_id_payload_length(payload.len())?;
         return Ok(DisplayIdDataBlock {
             tag,
             revision: 0,
