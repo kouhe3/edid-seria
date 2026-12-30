@@ -15,9 +15,12 @@ CRU-style display override tools.
  - **Preset tables** — PC (VESA), common wide-screen, and HDTV (CEA-861)
    timings; the HDTV table covers common modes, not every CEA VIC.
  - **Safe serialization** — rewrites Base Block DTD slots while preserving
-   monitor descriptors and extension blocks. Checked extension constructors
-   provide raw CTA-861 and DisplayID data-block collection layout, payload
-   limits, offsets, and checksums.
+   monitor descriptors and extension blocks; extended serializers place
+   overflow timings into CTA-861/DisplayID extensions under a block budget,
+   and all serializer entry points normalize extension counts before
+   recomputing checksums. Checked extension constructors provide raw CTA-861
+   and DisplayID data-block collection layout, payload limits, offsets, and
+   checksums.
  - **Strict parsing** — validated complete EDID sequences with base-header,
    checksum, version, extension-count (including the HDMI Forum EDID Extension
    Override Data Block), and structured error reporting.

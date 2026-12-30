@@ -3,13 +3,19 @@
 //! High-level counterpart to the low-level [`edid`](crate::edid) module:
 //! takes user-facing resolution specs, computes DTDs (CVT-RB2 for PC
 //! monitors, CEA/HDTV presets for TVs), rewrites the base block's
-//! detailed-timing slots while preserving monitor descriptors, fixes the
-//! checksum of every block, and returns the complete EDID binary.
+//! detailed-timing slots while preserving monitor descriptors, optionally
+//! places overflow timings in CTA-861 or DisplayID extension blocks,
+//! normalizes extension counts, fixes the checksum of every block, and
+//! returns the complete EDID binary.
 
 use crate::edid::{EDID_BLOCK_SIZE, EdidBlock};
-use crate::error::SerializeError;
+use crate::error::{DtdError, DtdField, SerializeError};
 use crate::extension_count::{effective_extension_count, sync_extension_counts};
+use crate::extensions::{DisplayIdDataBlockView, DisplayIdDetailedTiming};
 use crate::timing::{DetailedTiming, TimingFormula, compute_cvt, dtd_fits};
+
+const CTA_DTDS_PER_BLOCK: usize = 6;
+const DISPLAY_ID_TIMINGS_PER_BLOCK: usize = 5;
 
 /// PC vs HDTV timing style. Mirrors the GUI's mode selector.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -100,44 +106,22 @@ pub fn serialize_resolutions(
     existing: Option<&[u8]>,
     resolutions: &[ResolutionSpec],
 ) -> SerializedEdid {
-    let mut blocks: Vec<EdidBlock> = existing
-        .filter(|data| data.len() >= EDID_BLOCK_SIZE)
-        .map(|data| {
-            data.chunks(EDID_BLOCK_SIZE)
-                .filter_map(EdidBlock::from_bytes)
-                .take(u8::MAX as usize + 1)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    if blocks.is_empty() {
-        blocks.push(EdidBlock::new_default());
-    }
-
-    let timings: Vec<DetailedTiming> = resolutions.iter().filter_map(timing_for).collect();
-    let mut skipped = resolutions.len() - timings.len();
-    let written = blocks[0].write_resolutions(&timings);
-    skipped += timings.len() - written;
-
-    let (base, extensions) = blocks
-        .split_first_mut()
-        .expect("the serializer always keeps a base block");
-    sync_extension_counts(base, extensions);
-    for block in &mut blocks {
-        block.update_checksum();
-    }
-
-    SerializedEdid {
-        bytes: blocks.into_iter().flat_map(|b| b.raw.to_vec()).collect(),
-        written,
-        skipped,
-    }
+    let blocks = parse_compatible_blocks(existing);
+    let timings: Vec<DetailedTiming> = resolutions
+        .iter()
+        .filter_map(|spec| resolve_timing(spec, TimingRequirement::Dtd).ok())
+        .collect();
+    let placed = place_timings(blocks, &timings, PlacementMode::Compatible)
+        .expect("compatible placement is infallible");
+    let skipped = resolutions.len().saturating_sub(placed.written);
+    finalize(placed.blocks, placed.written, skipped)
 }
 /// Strict counterpart to [`serialize_resolutions`].
 ///
 /// Existing data must contain complete, checksum-valid EDID blocks. The base
-/// block header and extension count are validated, and every requested
-/// resolution must produce a DTD that fits an available slot.
+/// block header and extension count are validated, extension-count bytes are
+/// normalized, and every requested resolution must produce a DTD that fits
+/// an available slot.
 pub fn serialize_resolutions_checked(
     existing: Option<&[u8]>,
     resolutions: &[ResolutionSpec],
@@ -146,21 +130,24 @@ pub fn serialize_resolutions_checked(
     let timings: Vec<DetailedTiming> = resolutions
         .iter()
         .enumerate()
-        .map(|(index, spec)| timing_for_checked(index, spec))
+        .map(|(index, spec)| checked_timing(index, spec, TimingRequirement::Dtd))
         .collect::<Result<_, _>>()?;
-    serialize_timing_blocks(blocks, &timings)
+    let placed = place_timings(blocks, &timings, PlacementMode::StrictBase)?;
+    Ok(finalize(placed.blocks, placed.written, 0))
 }
 
 /// Serialize caller-provided detailed timings into an EDID override.
 ///
 /// This is the strict manual-timing entry point. Existing blocks are validated
-/// and every timing must fit the EDID DTD representation.
+/// and their extension-count bytes are normalized, and every timing must fit
+/// the EDID DTD representation.
 pub fn serialize_timings(
     existing: Option<&[u8]>,
     timings: &[DetailedTiming],
 ) -> Result<SerializedEdid, SerializeError> {
     let blocks = parse_existing_blocks(existing)?;
-    serialize_timing_blocks(blocks, timings)
+    let placed = place_timings(blocks, timings, PlacementMode::StrictBase)?;
+    Ok(finalize(placed.blocks, placed.written, 0))
 }
 
 /// Serialize resolutions into an EDID binary with automatic CTA/DisplayID extension generation.
@@ -174,13 +161,18 @@ pub fn serialize_resolutions_extended(
     options: &SerializeOptions,
 ) -> Result<SerializedEdid, SerializeError> {
     let blocks = parse_existing_blocks(existing)?;
-    let allow_extensions = options.extension_policy != ExtensionPolicy::BaseOnly;
+    let requirement = if options.extension_policy == ExtensionPolicy::BaseOnly {
+        TimingRequirement::Dtd
+    } else {
+        TimingRequirement::Unrestricted
+    };
     let timings: Vec<DetailedTiming> = resolutions
         .iter()
         .enumerate()
-        .map(|(index, spec)| timing_for_extended(index, spec, allow_extensions))
+        .map(|(index, spec)| checked_timing(index, spec, requirement))
         .collect::<Result<_, _>>()?;
-    serialize_extended_pipeline(blocks, &timings, options)
+    let placed = place_timings(blocks, &timings, PlacementMode::Extended(options))?;
+    Ok(finalize(placed.blocks, placed.written, 0))
 }
 
 /// Serialize caller-provided detailed timings into an EDID binary with automatic extension generation.
@@ -194,7 +186,24 @@ pub fn serialize_timings_extended(
     options: &SerializeOptions,
 ) -> Result<SerializedEdid, SerializeError> {
     let blocks = parse_existing_blocks(existing)?;
-    serialize_extended_pipeline(blocks, timings, options)
+    let placed = place_timings(blocks, timings, PlacementMode::Extended(options))?;
+    Ok(finalize(placed.blocks, placed.written, 0))
+}
+
+fn parse_compatible_blocks(existing: Option<&[u8]>) -> Vec<EdidBlock> {
+    let mut blocks: Vec<EdidBlock> = existing
+        .filter(|data| data.len() >= EDID_BLOCK_SIZE)
+        .map(|data| {
+            data.chunks(EDID_BLOCK_SIZE)
+                .filter_map(EdidBlock::from_bytes)
+                .take(u8::MAX as usize + 1)
+                .collect()
+        })
+        .unwrap_or_default();
+    if blocks.is_empty() {
+        blocks.push(EdidBlock::new_default());
+    }
+    blocks
 }
 
 fn parse_existing_blocks(existing: Option<&[u8]>) -> Result<Vec<EdidBlock>, SerializeError> {
@@ -245,45 +254,58 @@ fn validate_block_sequence(blocks: &[EdidBlock]) -> Result<(), SerializeError> {
     Ok(())
 }
 
-fn serialize_timing_blocks(
+struct Placement {
+    blocks: Vec<EdidBlock>,
+    written: usize,
+}
+
+enum PlacementMode<'a> {
+    Compatible,
+    StrictBase,
+    Extended(&'a SerializeOptions),
+}
+
+fn place_timings(
     mut blocks: Vec<EdidBlock>,
     timings: &[DetailedTiming],
-) -> Result<SerializedEdid, SerializeError> {
-    validate_block_sequence(&blocks)?;
+    mode: PlacementMode<'_>,
+) -> Result<Placement, SerializeError> {
+    let written = match mode {
+        PlacementMode::Compatible => blocks[0].write_resolutions(timings),
+        PlacementMode::StrictBase => {
+            validate_block_sequence(&blocks)?;
+            place_base_dtds(&mut blocks, timings)?
+        }
+        PlacementMode::Extended(options) => place_extended(&mut blocks, timings, options)?,
+    };
+    Ok(Placement { blocks, written })
+}
+
+fn place_base_dtds(
+    blocks: &mut [EdidBlock],
+    timings: &[DetailedTiming],
+) -> Result<usize, SerializeError> {
     for (index, timing) in timings.iter().enumerate() {
         crate::timing::validate_dtd(timing)
             .map_err(|source| SerializeError::InvalidTiming { index, source })?;
     }
-
     let written = blocks[0]
         .write_resolutions_checked(timings)
         .map_err(|source| match source {
-            crate::error::DtdError::NoAvailableSlot { .. } => SerializeError::NoDtdSlot {
+            DtdError::NoAvailableSlot { .. } => SerializeError::NoDtdSlot {
                 index: timings.len().saturating_sub(1),
             },
             source => SerializeError::InvalidTiming { index: 0, source },
         })?;
-    if written != timings.len() {
-        return Err(SerializeError::NoDtdSlot { index: written });
-    }
-
-    for block in &mut blocks {
-        block.update_checksum();
-    }
-
-    Ok(SerializedEdid {
-        bytes: blocks.into_iter().flat_map(|block| block.raw).collect(),
-        written,
-        skipped: 0,
-    })
+    Ok(written)
 }
 
-fn timing_for_checked(
-    index: usize,
+fn resolve_timing(
     spec: &ResolutionSpec,
-) -> Result<DetailedTiming, SerializeError> {
+    requirement: TimingRequirement,
+) -> Result<DetailedTiming, ResolveTimingError> {
     if !spec.refresh.is_finite() {
-        return Err(SerializeError::TimingUnavailable { index });
+        return Err(ResolveTimingError::Unavailable);
     }
     let timing = match spec.kind {
         TimingKind::Hdtv => {
@@ -292,73 +314,42 @@ fn timing_for_checked(
         }
         TimingKind::Pc => compute_cvt(spec.width, spec.height, spec.refresh, TimingFormula::CVTRB2),
     }
-    .ok_or(SerializeError::TimingUnavailable { index })?;
-    if !dtd_fits(&timing) {
-        return Err(SerializeError::TimingDoesNotFit { index });
+    .ok_or(ResolveTimingError::Unavailable)?;
+    if matches!(requirement, TimingRequirement::Dtd) && !dtd_fits(&timing) {
+        return Err(ResolveTimingError::DoesNotFit);
     }
     Ok(timing)
 }
 
-/// Compute the DTD for a resolution spec; `None` when the timing cannot be
-/// computed or does not fit in an EDID DTD.
-fn timing_for(spec: &ResolutionSpec) -> Option<DetailedTiming> {
-    let timing = match spec.kind {
-        TimingKind::Hdtv => {
-            DetailedTiming::compute_hdtv_blanking(spec.width, spec.height, spec.refresh)
-                .or_else(|| compute_cvt(spec.width, spec.height, spec.refresh, TimingFormula::CVT))
-        }
-        TimingKind::Pc => compute_cvt(spec.width, spec.height, spec.refresh, TimingFormula::CVTRB2),
-    }?;
-    dtd_fits(&timing).then_some(timing)
+fn checked_timing(
+    index: usize,
+    spec: &ResolutionSpec,
+    requirement: TimingRequirement,
+) -> Result<DetailedTiming, SerializeError> {
+    resolve_timing(spec, requirement).map_err(|error| match error {
+        ResolveTimingError::Unavailable => SerializeError::TimingUnavailable { index },
+        ResolveTimingError::DoesNotFit => SerializeError::TimingDoesNotFit { index },
+    })
 }
 
-fn serialize_extended_pipeline(
-    mut blocks: Vec<EdidBlock>,
+fn place_extended(
+    blocks: &mut Vec<EdidBlock>,
     timings: &[DetailedTiming],
     options: &SerializeOptions,
-) -> Result<SerializedEdid, SerializeError> {
-    validate_block_sequence(&blocks)?;
+) -> Result<usize, SerializeError> {
+    validate_block_sequence(blocks)?;
 
     if !options.preserve_existing_extensions {
         blocks.truncate(1);
     }
 
     if options.extension_policy == ExtensionPolicy::BaseOnly {
-        return serialize_timing_blocks(blocks, timings);
+        let written = place_base_dtds(blocks, timings)?;
+        validate_block_count(blocks, options.max_blocks)?;
+        return Ok(written);
     }
 
-    for (index, timing) in timings.iter().enumerate() {
-        if timing.pixel_clock_khz == 0 {
-            return Err(SerializeError::InvalidTiming {
-                index,
-                source: crate::error::DtdError::InvalidField {
-                    field: crate::error::DtdField::PixelClockKHz,
-                    value: 0,
-                },
-            });
-        }
-        if timing.h_active == 0 {
-            return Err(SerializeError::InvalidTiming {
-                index,
-                source: crate::error::DtdError::InvalidField {
-                    field: crate::error::DtdField::HorizontalActive,
-                    value: 0,
-                },
-            });
-        }
-        if timing.v_active == 0 {
-            return Err(SerializeError::InvalidTiming {
-                index,
-                source: crate::error::DtdError::InvalidField {
-                    field: crate::error::DtdField::VerticalActive,
-                    value: 0,
-                },
-            });
-        }
-        if !timing.v_rate.is_finite() {
-            return Err(SerializeError::TimingUnavailable { index });
-        }
-    }
+    validate_extended_timings(timings)?;
 
     let mut dtd_compatible = Vec::new();
     let mut dtd_incompatible = Vec::new();
@@ -375,67 +366,123 @@ fn serialize_extended_pipeline(
     }
 
     let written_to_base = blocks[0].write_resolutions(&dtd_compatible);
-    let overflow_dtds = &dtd_compatible[written_to_base..];
+    let overflow_dtds = dtd_compatible.split_off(written_to_base);
+    let batches = extension_batches(options.extension_policy, overflow_dtds, dtd_incompatible);
+    append_extension_batches(blocks, batches)?;
+    validate_block_count(blocks, options.max_blocks)?;
+    Ok(timings.len())
+}
 
-    match options.extension_policy {
-        ExtensionPolicy::Auto => {
-            for chunk in overflow_dtds.chunks(6) {
-                let cta_block = EdidBlock::from_cta_data_blocks_and_timings(3, &[], chunk)
-                    .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
-                blocks.push(cta_block);
-            }
-            let did_timings: Vec<crate::extensions::DisplayIdDetailedTiming> = dtd_incompatible
-                .iter()
-                .map(|t| t.to_display_id(false))
-                .collect();
-            for chunk in did_timings.chunks(5) {
-                let view = crate::extensions::DisplayIdDataBlockView::DetailedTiming {
-                    timings: chunk.to_vec(),
-                };
-                let db = view
-                    .to_data_block()
-                    .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
-                let did_block = EdidBlock::from_display_id_data_blocks(0x20, 0, 0, &[db])
-                    .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
-                blocks.push(did_block);
-            }
+fn validate_extended_timings(timings: &[DetailedTiming]) -> Result<(), SerializeError> {
+    for (index, timing) in timings.iter().enumerate() {
+        let invalid_field = if timing.pixel_clock_khz == 0 {
+            Some(DtdField::PixelClockKHz)
+        } else if timing.h_active == 0 {
+            Some(DtdField::HorizontalActive)
+        } else if timing.v_active == 0 {
+            Some(DtdField::VerticalActive)
+        } else {
+            None
+        };
+        if let Some(field) = invalid_field {
+            return Err(SerializeError::InvalidTiming {
+                index,
+                source: DtdError::InvalidField { field, value: 0 },
+            });
         }
-        ExtensionPolicy::PreferCta => {
-            for chunk in overflow_dtds.chunks(6) {
-                let cta_block = EdidBlock::from_cta_data_blocks_and_timings(3, &[], chunk)
-                    .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
-                blocks.push(cta_block);
-            }
+        if !timing.v_rate.is_finite() {
+            return Err(SerializeError::TimingUnavailable { index });
         }
-        ExtensionPolicy::PreferDisplayId => {
-            let mut all_display_id: Vec<crate::extensions::DisplayIdDetailedTiming> = overflow_dtds
-                .iter()
-                .map(|t| t.to_display_id(false))
-                .collect();
-            all_display_id.extend(dtd_incompatible.iter().map(|t| t.to_display_id(false)));
-
-            for chunk in all_display_id.chunks(5) {
-                let view = crate::extensions::DisplayIdDataBlockView::DetailedTiming {
-                    timings: chunk.to_vec(),
-                };
-                let db = view
-                    .to_data_block()
-                    .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
-                let did_block = EdidBlock::from_display_id_data_blocks(0x20, 0, 0, &[db])
-                    .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
-                blocks.push(did_block);
-            }
-        }
-        ExtensionPolicy::BaseOnly => unreachable!(),
     }
+    Ok(())
+}
 
+enum ExtensionBlockKind {
+    Cta,
+    DisplayId,
+}
+
+struct ExtensionBatch {
+    kind: ExtensionBlockKind,
+    timings: Vec<DetailedTiming>,
+}
+
+fn extension_batches(
+    policy: ExtensionPolicy,
+    overflow_dtds: Vec<DetailedTiming>,
+    dtd_incompatible: Vec<DetailedTiming>,
+) -> Vec<ExtensionBatch> {
+    match policy {
+        ExtensionPolicy::Auto => vec![
+            ExtensionBatch {
+                kind: ExtensionBlockKind::Cta,
+                timings: overflow_dtds,
+            },
+            ExtensionBatch {
+                kind: ExtensionBlockKind::DisplayId,
+                timings: dtd_incompatible,
+            },
+        ],
+        ExtensionPolicy::PreferCta => vec![ExtensionBatch {
+            kind: ExtensionBlockKind::Cta,
+            timings: overflow_dtds,
+        }],
+        ExtensionPolicy::PreferDisplayId => {
+            let mut timings = overflow_dtds;
+            timings.extend(dtd_incompatible);
+            vec![ExtensionBatch {
+                kind: ExtensionBlockKind::DisplayId,
+                timings,
+            }]
+        }
+        ExtensionPolicy::BaseOnly => Vec::new(),
+    }
+}
+
+fn append_extension_batches(
+    blocks: &mut Vec<EdidBlock>,
+    batches: Vec<ExtensionBatch>,
+) -> Result<(), SerializeError> {
+    for batch in batches {
+        match batch.kind {
+            ExtensionBlockKind::Cta => {
+                for chunk in batch.timings.chunks(CTA_DTDS_PER_BLOCK) {
+                    let block = EdidBlock::from_cta_data_blocks_and_timings(3, &[], chunk)
+                        .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
+                    blocks.push(block);
+                }
+            }
+            ExtensionBlockKind::DisplayId => {
+                for chunk in batch.timings.chunks(DISPLAY_ID_TIMINGS_PER_BLOCK) {
+                    let timings: Vec<DisplayIdDetailedTiming> = chunk
+                        .iter()
+                        .map(|timing| timing.to_display_id(false))
+                        .collect();
+                    let view = DisplayIdDataBlockView::DetailedTiming { timings };
+                    let data_block = view
+                        .to_data_block()
+                        .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
+                    let block = EdidBlock::from_display_id_data_blocks(0x20, 0, 0, &[data_block])
+                        .map_err(|_| SerializeError::NoDtdSlot { index: 0 })?;
+                    blocks.push(block);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_block_count(blocks: &[EdidBlock], max_blocks: usize) -> Result<(), SerializeError> {
     let total_blocks = blocks.len();
-    if total_blocks > options.max_blocks || total_blocks > crate::edid::MAX_EDID_BLOCKS {
+    if total_blocks > max_blocks || total_blocks > crate::edid::MAX_EDID_BLOCKS {
         return Err(SerializeError::TooManyExtensions {
             count: total_blocks.saturating_sub(1),
         });
     }
+    Ok(())
+}
 
+fn finalize(mut blocks: Vec<EdidBlock>, written: usize, skipped: usize) -> SerializedEdid {
     let (base, extensions) = blocks
         .split_first_mut()
         .expect("the serializer always keeps a base block");
@@ -444,34 +491,22 @@ fn serialize_extended_pipeline(
         block.update_checksum();
     }
 
-    Ok(SerializedEdid {
+    SerializedEdid {
         bytes: blocks.into_iter().flat_map(|block| block.raw).collect(),
-        written: timings.len(),
-        skipped: 0,
-    })
+        written,
+        skipped,
+    }
 }
 
-fn timing_for_extended(
-    index: usize,
-    spec: &ResolutionSpec,
-    allow_extensions: bool,
-) -> Result<DetailedTiming, SerializeError> {
-    if !spec.refresh.is_finite() {
-        return Err(SerializeError::TimingUnavailable { index });
-    }
-    let timing = match spec.kind {
-        TimingKind::Hdtv => {
-            DetailedTiming::compute_hdtv_blanking(spec.width, spec.height, spec.refresh)
-                .or_else(|| compute_cvt(spec.width, spec.height, spec.refresh, TimingFormula::CVT))
-        }
-        TimingKind::Pc => compute_cvt(spec.width, spec.height, spec.refresh, TimingFormula::CVTRB2),
-    }
-    .ok_or(SerializeError::TimingUnavailable { index })?;
+#[derive(Copy, Clone)]
+enum TimingRequirement {
+    Dtd,
+    Unrestricted,
+}
 
-    if !allow_extensions && !dtd_fits(&timing) {
-        return Err(SerializeError::TimingDoesNotFit { index });
-    }
-    Ok(timing)
+enum ResolveTimingError {
+    Unavailable,
+    DoesNotFit,
 }
 
 #[cfg(test)]
@@ -928,5 +963,189 @@ mod tests {
             res,
             Err(SerializeError::TooManyExtensions { count: 2 })
         ));
+    }
+
+    #[test]
+    fn timing_resolver_agrees_across_serializer_entry_points() {
+        let unavailable = [
+            spec(0, 1080, 60.0, TimingKind::Pc),
+            spec(1920, 1080, f64::NAN, TimingKind::Pc),
+            spec(1920, 1080, f64::INFINITY, TimingKind::Hdtv),
+        ];
+        let base_options = SerializeOptions {
+            extension_policy: ExtensionPolicy::BaseOnly,
+            ..Default::default()
+        };
+        let auto_options = SerializeOptions::default();
+        for item in &unavailable {
+            let compatible = serialize_resolutions(None, std::slice::from_ref(item));
+            assert_eq!((compatible.written, compatible.skipped), (0, 1));
+            assert!(matches!(
+                serialize_resolutions_checked(None, std::slice::from_ref(item)),
+                Err(SerializeError::TimingUnavailable { index: 0 })
+            ));
+            assert!(matches!(
+                serialize_resolutions_extended(None, std::slice::from_ref(item), &auto_options),
+                Err(SerializeError::TimingUnavailable { index: 0 })
+            ));
+            assert!(matches!(
+                serialize_resolutions_extended(None, std::slice::from_ref(item), &base_options),
+                Err(SerializeError::TimingUnavailable { index: 0 })
+            ));
+        }
+
+        let high_refresh = spec(2560, 1440, 144.0, TimingKind::Pc);
+        let compatible = serialize_resolutions(None, std::slice::from_ref(&high_refresh));
+        assert_eq!((compatible.written, compatible.skipped), (0, 1));
+        assert!(matches!(
+            serialize_resolutions_checked(None, std::slice::from_ref(&high_refresh)),
+            Err(SerializeError::TimingDoesNotFit { index: 0 })
+        ));
+        assert!(matches!(
+            serialize_resolutions_extended(
+                None,
+                std::slice::from_ref(&high_refresh),
+                &base_options
+            ),
+            Err(SerializeError::TimingDoesNotFit { index: 0 })
+        ));
+        let prefer_cta = SerializeOptions {
+            extension_policy: ExtensionPolicy::PreferCta,
+            ..Default::default()
+        };
+        assert!(matches!(
+            serialize_resolutions_extended(None, std::slice::from_ref(&high_refresh), &prefer_cta),
+            Err(SerializeError::TimingDoesNotFit { index: 0 })
+        ));
+        let extended = serialize_resolutions_extended(
+            None,
+            std::slice::from_ref(&high_refresh),
+            &auto_options,
+        )
+        .unwrap();
+        assert_eq!((extended.written, extended.skipped), (1, 0));
+
+        let specs = [
+            spec(1920, 1080, 60.0, TimingKind::Hdtv),
+            spec(1280, 800, 60.0, TimingKind::Hdtv),
+        ];
+        let compatible = serialize_resolutions(None, &specs);
+        let checked = serialize_resolutions_checked(None, &specs).unwrap();
+        let base_only = serialize_resolutions_extended(None, &specs, &base_options).unwrap();
+        assert_eq!(compatible, checked);
+        assert_eq!(checked, base_only);
+    }
+
+    #[test]
+    fn extended_base_only_honors_preserve_and_max_blocks() {
+        let mut base = EdidBlock::new_default();
+        base.raw[126] = 1;
+        base.update_checksum();
+        let extension = EdidBlock::from_cta_data_blocks(3, &[]).unwrap();
+        let existing = [base.as_bytes(), extension.as_bytes()].concat();
+        let timing = all_presets()[0].clone();
+        let resolution = spec(1920, 1080, 60.0, TimingKind::Pc);
+
+        let drop_options = SerializeOptions {
+            extension_policy: ExtensionPolicy::BaseOnly,
+            max_blocks: 1,
+            preserve_existing_extensions: false,
+        };
+        let timings_out = serialize_timings_extended(
+            Some(&existing),
+            std::slice::from_ref(&timing),
+            &drop_options,
+        )
+        .unwrap();
+        assert_eq!(timings_out.bytes.len(), EDID_BLOCK_SIZE);
+        assert_eq!(timings_out.bytes[126], 0);
+        assert_eq!((timings_out.written, timings_out.skipped), (1, 0));
+        checksum_ok(&timings_out.bytes);
+        let read = EdidBlock::from_bytes(&timings_out.bytes)
+            .unwrap()
+            .read_detailed(0)
+            .unwrap();
+        assert_eq!(
+            (read.h_active, read.v_active),
+            (timing.h_active, timing.v_active)
+        );
+
+        let resolutions_out = serialize_resolutions_extended(
+            Some(&existing),
+            std::slice::from_ref(&resolution),
+            &drop_options,
+        )
+        .unwrap();
+        assert_eq!(resolutions_out.bytes.len(), EDID_BLOCK_SIZE);
+        assert_eq!(resolutions_out.bytes[126], 0);
+        assert_eq!((resolutions_out.written, resolutions_out.skipped), (1, 0));
+        checksum_ok(&resolutions_out.bytes);
+
+        let retain_options = SerializeOptions {
+            preserve_existing_extensions: true,
+            ..drop_options
+        };
+        assert!(matches!(
+            serialize_timings_extended(
+                Some(&existing),
+                std::slice::from_ref(&timing),
+                &retain_options,
+            ),
+            Err(SerializeError::TooManyExtensions { count: 1 })
+        ));
+        assert!(matches!(
+            serialize_resolutions_extended(
+                Some(&existing),
+                std::slice::from_ref(&resolution),
+                &retain_options,
+            ),
+            Err(SerializeError::TooManyExtensions { count: 1 })
+        ));
+
+        let mut low_clock = timing;
+        low_clock.pixel_clock_khz = 9_000;
+        assert!(matches!(
+            serialize_timings_extended(
+                None,
+                &[low_clock],
+                &SerializeOptions {
+                    extension_policy: ExtensionPolicy::BaseOnly,
+                    ..Default::default()
+                },
+            ),
+            Err(SerializeError::InvalidTiming { index: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn strict_serializers_normalize_eeodb_extension_counts() {
+        use crate::extensions::CtaDataBlock;
+
+        let mut base = EdidBlock::new_default();
+        base.raw[126] = 2;
+        base.update_checksum();
+        let eeodb = |count: u8| {
+            EdidBlock::from_cta_data_blocks(
+                3,
+                &[CtaDataBlock {
+                    tag: 7,
+                    payload: vec![0x78, count],
+                }],
+            )
+            .unwrap()
+        };
+        let first = eeodb(2);
+        let second = eeodb(9);
+        let existing = [base.as_bytes(), first.as_bytes(), second.as_bytes()].concat();
+
+        let timings = serialize_timings(Some(&existing), &[]).unwrap();
+        let resolutions = serialize_resolutions_checked(Some(&existing), &[]).unwrap();
+        assert_eq!(timings, resolutions);
+        assert_eq!(timings.bytes.len(), 3 * EDID_BLOCK_SIZE);
+        assert_eq!(timings.bytes[126], 1);
+        assert_eq!(timings.bytes[EDID_BLOCK_SIZE + 6], 2);
+        assert_eq!(timings.bytes[2 * EDID_BLOCK_SIZE + 6], 2);
+        checksum_ok(&timings.bytes);
+        assert!(crate::edid::Edid::from_bytes(&timings.bytes).is_ok());
     }
 }

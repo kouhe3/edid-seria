@@ -98,9 +98,15 @@ blocks have typed encoders (`CtaDataBlockView::to_data_block`,
 one internal codec entry per data-block kind that owns the kind's tag set,
 canonical tag choice, decoder, and encoder. Unknown or vendor-specific fields
 are not canonicalized, and this is not general field-by-field editing; use the
-raw writers when exact payload preservation is required. The high-level
-resolution serializer documented by this ADR remains a base-block DTD
-pipeline.
+raw writers when exact payload preservation is required.
+
+The extended high-level serializers (`serialize_resolutions_extended` and
+`serialize_timings_extended`) allocate overflow and DTD-incompatible timings
+into generated CTA-861 or DisplayID extension blocks according to
+`SerializeOptions`, superseding decision 1 for those entry points. The
+compatibility and strict base serializers (`serialize_resolutions`,
+`serialize_resolutions_checked`, and `serialize_timings`) remain base-block
+DTD pipelines as described in decision 1.
 
 ## Consequences
 

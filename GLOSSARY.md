@@ -47,3 +47,7 @@ _Avoid_: EEODB count hack, override flag
 **Block representability**:
 Whether a data block and its collection fit their wire fields: CTA tag, payload, and collection limits, or DisplayID's standalone header payload and extension-collection payload limits. Established only when a raw block is encoded or enters an extension collection writer, not when a typed view is encoded.
 _Avoid_: block validity, limit check
+
+**Timing placement**:
+Allocation of computed timings across **base block** DTD slots and, under an extension policy, generated CTA-861 or DisplayID **extension block**s before extension-count synchronization and checksum repair.
+_Avoid_: layout pass, overflow logic

@@ -110,6 +110,11 @@ All notable changes to `edid-seria` are documented here.
 
 ### Changed
 
+- The high-level serializer now shares one timing resolver and one
+  placement/finalize pipeline across compatibility, strict, and extended
+  entry points. Strict serialization normalizes extension-count bytes, and
+  extended `BaseOnly` now honors `preserve_existing_extensions` and
+  `max_blocks` consistently with the other policies.
 - Data-block representability limits are now enforced only at writer
   boundaries: a private `extensions::write` seam owns CTA tag, payload, and
   collection limits plus DisplayID standalone-header and collection-payload
