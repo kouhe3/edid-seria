@@ -6,9 +6,9 @@
 //! detailed-timing slots while preserving monitor descriptors, fixes the
 //! checksum of every block, and returns the complete EDID binary.
 
-use crate::edid::{EDID_BLOCK_SIZE, EdidBlock, sync_extension_block_counts};
+use crate::edid::{EDID_BLOCK_SIZE, EdidBlock};
 use crate::error::SerializeError;
-use crate::extensions::cta_eeodb_block_count;
+use crate::extension_count::{effective_extension_count, sync_extension_counts};
 use crate::timing::{DetailedTiming, TimingFormula, compute_cvt, dtd_fits};
 
 /// PC vs HDTV timing style. Mirrors the GUI's mode selector.
@@ -122,7 +122,7 @@ pub fn serialize_resolutions(
     let (base, extensions) = blocks
         .split_first_mut()
         .expect("the serializer always keeps a base block");
-    sync_extension_block_counts(base, extensions);
+    sync_extension_counts(base, extensions);
     for block in &mut blocks {
         block.update_checksum();
     }
@@ -232,15 +232,10 @@ fn validate_block_sequence(blocks: &[EdidBlock]) -> Result<(), SerializeError> {
             count: extension_count,
         });
     }
-    let declared = if blocks[0].raw[126] == 0 {
-        0
-    } else {
-        blocks
-            .get(1)
-            .and_then(|extension| cta_eeodb_block_count(&extension.raw))
-            .map(usize::from)
-            .unwrap_or(blocks[0].raw[126] as usize)
-    };
+    let declared = effective_extension_count(
+        blocks[0].raw[126],
+        blocks.get(1).map(|extension| extension.raw.as_slice()),
+    );
     if declared != extension_count {
         return Err(SerializeError::ExtensionCountMismatch {
             declared,
@@ -444,7 +439,7 @@ fn serialize_extended_pipeline(
     let (base, extensions) = blocks
         .split_first_mut()
         .expect("the serializer always keeps a base block");
-    sync_extension_block_counts(base, extensions);
+    sync_extension_counts(base, extensions);
     for block in &mut blocks {
         block.update_checksum();
     }

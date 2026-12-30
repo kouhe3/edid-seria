@@ -39,3 +39,7 @@ _Avoid_: codec table, dispatch table
 **Canonical tag**:
 The raw tag a **block codec** selects when encoding a **typed view** without an explicit tag choice.
 _Avoid_: default tag, preferred tag
+
+**Extension count override**:
+The HDMI Forum EEODB rule where a leading `0x78` extended data block in the first **extension block** supplies the effective extension count instead of the **base block**'s extension-count byte (which is written as `1` while the override is present).
+_Avoid_: EEODB count hack, override flag

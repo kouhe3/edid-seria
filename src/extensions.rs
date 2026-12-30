@@ -5518,19 +5518,14 @@ impl EdidBlock {
     /// for HDMI 2.1 displays that use the legacy count `1` plus an override.
     #[must_use]
     pub fn cta_hdmi_forum_extension_count(&self) -> Option<u8> {
-        cta_eeodb_block_count(&self.raw)
+        crate::extension_count::eeodb_block_count(&self.raw)
     }
 
     /// Overwrite the HDMI Forum EDID Extension Override Data Block count.
     ///
     /// Returns `false` when this block carries no override data block.
     pub(crate) fn set_cta_hdmi_forum_extension_count(&mut self, count: u8) -> bool {
-        let Some(offset) = cta_eeodb_offset(&self.raw) else {
-            return false;
-        };
-        self.raw[offset + 2] = count;
-        self.update_checksum();
-        true
+        crate::extension_count::set_eeodb_block_count(self, count)
     }
 
     /// Query resolved YCbCr 4:2:0 capabilities for this CTA-861 block.
@@ -5723,26 +5718,6 @@ fn parse_display_id_data_blocks(
         offset = payload_start + length;
     }
     Ok(blocks)
-}
-
-fn cta_eeodb_offset(block: &[u8]) -> Option<usize> {
-    if block.len() < 128 || block[0] != 0x02 || block[1] < 3 {
-        return None;
-    }
-    let dtd_offset = block[2] as usize;
-    if dtd_offset != 0 && !(7..=127).contains(&dtd_offset) {
-        return None;
-    }
-    // HDMI 2.1 requires a single EEODB as the first data block of Block 1:
-    // header 0xE2 (extended tag, length 2), extended tag 0x78, then the count.
-    if block[4] == 0xE2 && block[5] == 0x78 {
-        return Some(4);
-    }
-    None
-}
-
-pub(crate) fn cta_eeodb_block_count(block: &[u8]) -> Option<u8> {
-    cta_eeodb_offset(block).map(|offset| block[offset + 2])
 }
 
 fn parse_cta_data_blocks(

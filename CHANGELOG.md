@@ -110,6 +110,10 @@ All notable changes to `edid-seria` are documented here.
 
 ### Changed
 
+- The HDMI Forum EEODB extension-count override rule (effective-count
+  derivation, override detection, and count synchronization) now lives in one
+  private owner shared by EDID parsing, validation, extension mutation, and
+  both serializers.
 - DisplayID and CTA block decoding and encoding now dispatch through one
   private codec entry per data-block kind that owns its tag set, canonical tag
   choice, decoder, and encoder.

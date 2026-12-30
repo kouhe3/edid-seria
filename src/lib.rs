@@ -13,6 +13,7 @@ pub mod builder;
 pub mod capabilities;
 pub mod edid;
 pub mod error;
+mod extension_count;
 pub mod extensions;
 pub mod metadata;
 pub mod serialize;

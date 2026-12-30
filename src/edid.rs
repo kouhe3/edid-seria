@@ -27,7 +27,7 @@
 // 2× the border values (bytes 15/16).
 
 use crate::error::EdidError;
-use crate::extensions::cta_eeodb_block_count;
+use crate::extension_count::{effective_extension_count, has_eeodb_override};
 use crate::timing::DetailedTiming;
 
 const EDID_DESCRIPTOR_LEN: usize = 18;
@@ -509,22 +509,6 @@ pub struct Edid {
     pub extensions: Vec<EdidBlock>,
 }
 
-/// Keep the base extension count and any HDMI Forum override counts coherent.
-pub(crate) fn sync_extension_block_counts(base: &mut EdidBlock, extensions: &mut [EdidBlock]) {
-    let count = extensions.len() as u8;
-    let has_override = extensions
-        .first()
-        .and_then(|extension| extension.cta_hdmi_forum_extension_count())
-        .is_some();
-    // HDMI 2.1 displays keep the legacy base count at 1 and declare the real
-    // count in the override data block.
-    base.raw[126] = if has_override { 1 } else { count };
-    base.update_checksum();
-    for extension in extensions {
-        extension.set_cta_hdmi_forum_extension_count(count);
-    }
-}
-
 impl Edid {
     /// Parse and validate a complete EDID byte sequence.
     pub fn from_bytes(data: &[u8]) -> Result<Self, EdidError> {
@@ -538,14 +522,10 @@ impl Edid {
         base.validate_base()?;
 
         let actual = data.len() / EDID_BLOCK_SIZE - 1;
-        let declared = if base.raw[126] == 0 {
-            0
-        } else {
-            data.get(EDID_BLOCK_SIZE..EDID_BLOCK_SIZE * 2)
-                .and_then(cta_eeodb_block_count)
-                .map(usize::from)
-                .unwrap_or(base.raw[126] as usize)
-        };
+        let declared = effective_extension_count(
+            base.raw[126],
+            data.get(EDID_BLOCK_SIZE..EDID_BLOCK_SIZE * 2),
+        );
         if declared != actual {
             return Err(EdidError::ExtensionCountMismatch { declared, actual });
         }
@@ -589,15 +569,12 @@ impl Edid {
     pub fn validate(&self) -> Result<(), EdidError> {
         self.base.validate_base()?;
         let actual = self.extensions.len();
-        let declared = if self.base.raw[126] == 0 {
-            0
-        } else {
+        let declared = effective_extension_count(
+            self.base.raw[126],
             self.extensions
                 .first()
-                .and_then(|extension| extension.cta_hdmi_forum_extension_count())
-                .map(usize::from)
-                .unwrap_or(self.base.raw[126] as usize)
-        };
+                .map(|extension| extension.raw.as_slice()),
+        );
         if declared != actual {
             return Err(EdidError::ExtensionCountMismatch { declared, actual });
         }
@@ -608,7 +585,7 @@ impl Edid {
     }
 
     fn sync_extension_counts(&mut self) {
-        sync_extension_block_counts(&mut self.base, &mut self.extensions);
+        crate::extension_count::sync_extension_counts(&mut self.base, &mut self.extensions);
     }
 
     /// Insert a validated extension at `index`, updating the base extension count.
@@ -647,14 +624,9 @@ impl Edid {
                 count: self.extensions.len(),
             });
         };
-        let had_override = target.cta_hdmi_forum_extension_count().is_some();
+        let had_override = has_eeodb_override(target);
         *target = extension;
-        if index == 0
-            && (had_override
-                || self.extensions[0]
-                    .cta_hdmi_forum_extension_count()
-                    .is_some())
-        {
+        if index == 0 && (had_override || has_eeodb_override(&self.extensions[0])) {
             self.sync_extension_counts();
         }
         Ok(())
