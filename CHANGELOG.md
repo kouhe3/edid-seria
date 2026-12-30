@@ -13,6 +13,8 @@ All notable changes to `edid-seria` are documented here.
   `DisplayIdDataBlockKind` / `CtaDataBlockKind`. Each kind owns its raw tag set
   (including 1.x/2.x aliases), so malformed blocks of other kinds do not
   poison a query, and source order and duplicates are preserved.
+- `DisplayIdDataBlockKind::ALL` and `CtaDataBlockKind::ALL` list every modeled
+  data-block kind in declaration order.
 - CTA-861 VESA Display Device Data Block typed view (extended tag `0x02`):
   `CtaVesaDisplayDevice` with interface type/version, content protection,
   clock limits, native pixel format, orientation/rotation/scan flags,
@@ -108,6 +110,9 @@ All notable changes to `edid-seria` are documented here.
 
 ### Changed
 
+- DisplayID and CTA block decoding and encoding now dispatch through one
+  private codec entry per data-block kind that owns its tag set, canonical tag
+  choice, decoder, and encoder.
 - `Edid::display_capabilities()` now scans each DisplayID and CTA extension
   once through the typed scan seam instead of re-parsing the block list for
   each per-block accessor.

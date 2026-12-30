@@ -31,3 +31,11 @@ _Avoid_: parsed block, view model
 **Data block scan**:
 The parsed-once collection of data blocks in one **extension block**, from which **typed views** of a requested **data block kind** are decoded on demand.
 _Avoid_: block stream, block iterator
+
+**Block codec**:
+The per-**data block kind** rules that own its raw tag set (including 1.x/2.x aliases), canonical tag choice, decoder, and encoder.
+_Avoid_: codec table, dispatch table
+
+**Canonical tag**:
+The raw tag a **block codec** selects when encoding a **typed view** without an explicit tag choice.
+_Avoid_: default tag, preferred tag

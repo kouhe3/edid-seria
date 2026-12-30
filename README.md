@@ -26,7 +26,8 @@ CRU-style display override tools.
    `blocks()` returns the parsed raw blocks and `views(kind)` decodes typed
    views on demand for a `DisplayIdDataBlockKind` / `CtaDataBlockKind`. Each
    kind owns its raw tag set (including 1.x/2.x aliases), so malformed blocks
-   of other kinds do not poison a query.
+   of other kinds do not poison a query; both kind enums expose `ALL` for
+   iterating every modeled kind.
 - **Metadata and descriptors** — typed base-block identity, video-input
    definition (digital bit depth/interface, analog signal level and sync),
    feature-support flags (DPMS, display type or YCbCr formats, sRGB, preferred

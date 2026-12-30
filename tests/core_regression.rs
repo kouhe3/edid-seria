@@ -1,6 +1,6 @@
 use edid_seria::{
-    DisplayIdDataBlockKind, DisplayIdDataBlockView, EDID_BLOCK_SIZE, Edid, EdidBlock,
-    ExtensionError, all_presets, dtd_fits,
+    CtaDataBlockKind, DisplayIdDataBlockKind, DisplayIdDataBlockView, EDID_BLOCK_SIZE, Edid,
+    EdidBlock, ExtensionError, all_presets, dtd_fits,
 };
 
 fn display_id_views(
@@ -2502,4 +2502,17 @@ fn cta_scan_preserves_order_isolates_malformed_kinds_and_constructs() {
         truncated.cta_scan(),
         Err(ExtensionError::TruncatedDataBlock { .. })
     ));
+}
+
+#[test]
+fn data_block_kind_all_lists_are_unique_and_complete() {
+    use std::collections::HashSet;
+
+    let display_id: HashSet<_> = DisplayIdDataBlockKind::ALL.iter().copied().collect();
+    assert_eq!(DisplayIdDataBlockKind::ALL.len(), 30);
+    assert_eq!(display_id.len(), 30);
+
+    let cta: HashSet<_> = CtaDataBlockKind::ALL.iter().copied().collect();
+    assert_eq!(CtaDataBlockKind::ALL.len(), 26);
+    assert_eq!(cta.len(), 26);
 }

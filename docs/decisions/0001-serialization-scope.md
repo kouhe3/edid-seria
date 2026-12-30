@@ -92,10 +92,15 @@ extensions can be constructed or have their raw data blocks replaced. These
 writers enforce representable payload and collection limits and regenerate
 derived offsets and checksums.
 
-This does not provide general typed CTA-861 or DisplayID field editing. Typed
-extension views remain primarily inspection-oriented, and unknown or
-vendor-specific fields are not canonicalized. The high-level resolution
-serializer documented by this ADR remains a base-block DTD pipeline.
+Typed extension views are not inspection-only: modeled CTA-861 and DisplayID
+blocks have typed encoders (`CtaDataBlockView::to_data_block`,
+`DisplayIdDataBlockView::to_data_block` and `to_data_block_with_tag`) backed by
+one internal codec entry per data-block kind that owns the kind's tag set,
+canonical tag choice, decoder, and encoder. Unknown or vendor-specific fields
+are not canonicalized, and this is not general field-by-field editing; use the
+raw writers when exact payload preservation is required. The high-level
+resolution serializer documented by this ADR remains a base-block DTD
+pipeline.
 
 ## Consequences
 
